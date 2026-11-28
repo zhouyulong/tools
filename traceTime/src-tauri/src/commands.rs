@@ -1,7 +1,7 @@
 use crate::position::PositionWriter;
 use crate::reminder::{ReminderCheckDto, ReminderLevel};
-use crate::tracker::{TaskDetailDto, TaskDto, Tracker};
-use tauri::{Manager, State, WebviewUrl, WebviewWindowBuilder};
+use crate::tracker::{TaskDetailDto, TaskDto, TaskPresetsDto, Tracker};
+use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 
@@ -79,6 +79,79 @@ pub fn set_settings(
     values: std::collections::BTreeMap<String, String>,
 ) -> R<()> {
     state.set_settings(&values)
+}
+
+#[tauri::command]
+pub fn list_task_presets(state: State<'_, Tracker>) -> R<TaskPresetsDto> {
+    state.task_presets()
+}
+
+fn emit_task_presets(app: &tauri::AppHandle, presets: TaskPresetsDto) -> R<TaskPresetsDto> {
+    app.emit("task-presets-changed", presets.clone())
+        .map(|_| presets)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn add_tag_preset(
+    app: tauri::AppHandle,
+    state: State<'_, Tracker>,
+    name: String,
+) -> R<TaskPresetsDto> {
+    let presets = state.add_tag_preset(&name)?;
+    emit_task_presets(&app, presets)
+}
+
+#[tauri::command]
+pub fn update_tag_preset(
+    app: tauri::AppHandle,
+    state: State<'_, Tracker>,
+    old_name: String,
+    new_name: String,
+) -> R<TaskPresetsDto> {
+    let presets = state.update_tag_preset(&old_name, &new_name)?;
+    emit_task_presets(&app, presets)
+}
+
+#[tauri::command]
+pub fn delete_tag_preset(
+    app: tauri::AppHandle,
+    state: State<'_, Tracker>,
+    name: String,
+) -> R<TaskPresetsDto> {
+    let presets = state.delete_tag_preset(&name)?;
+    emit_task_presets(&app, presets)
+}
+
+#[tauri::command]
+pub fn add_duration_preset(
+    app: tauri::AppHandle,
+    state: State<'_, Tracker>,
+    minutes: i64,
+) -> R<TaskPresetsDto> {
+    let presets = state.add_duration_preset(minutes)?;
+    emit_task_presets(&app, presets)
+}
+
+#[tauri::command]
+pub fn update_duration_preset(
+    app: tauri::AppHandle,
+    state: State<'_, Tracker>,
+    old_minutes: i64,
+    new_minutes: i64,
+) -> R<TaskPresetsDto> {
+    let presets = state.update_duration_preset(old_minutes, new_minutes)?;
+    emit_task_presets(&app, presets)
+}
+
+#[tauri::command]
+pub fn delete_duration_preset(
+    app: tauri::AppHandle,
+    state: State<'_, Tracker>,
+    minutes: i64,
+) -> R<TaskPresetsDto> {
+    let presets = state.delete_duration_preset(minutes)?;
+    emit_task_presets(&app, presets)
 }
 
 #[tauri::command]

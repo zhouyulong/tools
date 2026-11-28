@@ -1,19 +1,33 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { createTask, EST_PRESETS, openHistory, openSettings, TAG_PRESETS } from '../lib/api'
+  import { createTask, openHistory, openSettings } from '../lib/api'
+  import { DEFAULT_TASK_PRESETS, loadTaskPresets, taskPresets } from '../lib/taskPresets'
 
   export let refreshAll: () => Promise<void> = async () => {}
 
   let name = ''
-  let duration = '25'
-  let customMin: number | undefined = 25
+  let duration = String(DEFAULT_TASK_PRESETS.durationMinutes[0])
+  let customMin: number | undefined = DEFAULT_TASK_PRESETS.durationMinutes[0]
   let tag = localStorage.getItem('traceTime:lastTag') ?? '__none__'
+  let presets = DEFAULT_TASK_PRESETS
+  let unbindPresets: (() => void) | undefined
   let error = ''
   let busy = false
 
   onMount(() => {
+    unbindPresets = taskPresets.subscribe(value => (presets = value))
+    void loadTaskPresets().catch(() => {})
     void refreshAll()
+    return () => unbindPresets?.()
   })
+
+  $: if (duration !== 'custom' && presets.durationMinutes.length > 0 && !presets.durationMinutes.includes(Number(duration))) {
+    duration = String(presets.durationMinutes[0])
+    customMin = presets.durationMinutes[0]
+  }
+  $: if (tag !== '__none__' && presets.tags.length > 0 && !presets.tags.includes(tag)) {
+    tag = presets.tags[0]
+  }
 
   async function submit() {
     if (busy) return
@@ -49,13 +63,13 @@
     <input class="name" placeholder="任务名" bind:value={name} required />
     <div class="row">
       <select aria-label="预估时长" bind:value={duration}>
-        {#each EST_PRESETS as m}
+        {#each presets.durationMinutes as m}
           <option value={String(m)}>{m} 分钟</option>
         {/each}
         <option value="custom">自定义</option>
       </select>
       <select aria-label="标签" bind:value={tag}>
-        {#each TAG_PRESETS as t}
+        {#each presets.tags as t}
           <option value={t}>{t}</option>
         {/each}
         <option value="__none__">无标签</option>

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks'
-import { applyBackgroundMode, getWidgetBackgroundMode, setWidgetIdleFade, finishTask, abandonTask, resume, deleteTask, deleteTasks, saveSettings, sendReminderNotification, setWidgetHeight, setIdleFadeOpacity } from '../src/lib/api.ts'
+import { applyBackgroundMode, getWidgetBackgroundMode, setWidgetIdleFade, finishTask, abandonTask, resume, deleteTask, deleteTasks, saveSettings, sendReminderNotification, setWidgetHeight, setIdleFadeOpacity, getTaskPresets, addTagPreset, updateTagPreset, deleteTagPreset, addDurationPreset, updateDurationPreset, deleteDurationPreset } from '../src/lib/api.ts'
 
 globalThis.window = {} as Window & typeof globalThis
 afterEach(clearMocks)
@@ -90,4 +90,31 @@ test('idle fade opacity IPC forwards the configured percentage', async () => {
   mockIPC((command, payload) => { calls.push([command, payload]) })
   await setIdleFadeOpacity(60)
   assert.deepEqual(calls, [['set_idle_fade_opacity', { opacity: 60 }]])
+})
+
+
+test('task preset CRUD uses explicit backend commands and camelCase payloads', async () => {
+  const calls: unknown[] = []
+  const presets = { tags: ['科研'], durationMinutes: [25] }
+  mockIPC((command, payload) => {
+    calls.push([command, payload])
+    return presets
+  })
+
+  await assert.deepEqual(await getTaskPresets(), presets)
+  await addTagPreset('学习')
+  await updateTagPreset('学习', '阅读')
+  await deleteTagPreset('阅读')
+  await addDurationPreset(30)
+  await updateDurationPreset(30, 90)
+  await deleteDurationPreset(90)
+  assert.deepEqual(calls, [
+    ['list_task_presets', {}],
+    ['add_tag_preset', { name: '学习' }],
+    ['update_tag_preset', { oldName: '学习', newName: '阅读' }],
+    ['delete_tag_preset', { name: '阅读' }],
+    ['add_duration_preset', { minutes: 30 }],
+    ['update_duration_preset', { oldMinutes: 30, newMinutes: 90 }],
+    ['delete_duration_preset', { minutes: 90 }],
+  ])
 })

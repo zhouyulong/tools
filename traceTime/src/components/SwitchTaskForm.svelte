@@ -1,16 +1,33 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import { createEventDispatcher } from 'svelte'
-  import { createTask, TAG_PRESETS } from '../lib/api'
+  import { createTask } from '../lib/api'
+  import { DEFAULT_TASK_PRESETS, loadTaskPresets, taskPresets } from '../lib/taskPresets'
 
   export let parentTaskId: string
 
   const dispatch = createEventDispatcher<{ cancel: void; success: void }>()
 
   let name = ''
-  let estMin = 25
-  let tag = localStorage.getItem('traceTime:lastTag') ?? '科研'
+  let estMin = DEFAULT_TASK_PRESETS.durationMinutes[0]
+  let tag = localStorage.getItem('traceTime:lastTag') ?? DEFAULT_TASK_PRESETS.tags[0]
+  let presets = DEFAULT_TASK_PRESETS
+  let unbindPresets: (() => void) | undefined
   let busy = false
   let error = ''
+
+  onMount(() => {
+    unbindPresets = taskPresets.subscribe(value => (presets = value))
+    void loadTaskPresets().catch(() => {})
+    return () => unbindPresets?.()
+  })
+
+  $: if (presets.durationMinutes.length > 0 && !presets.durationMinutes.includes(estMin)) {
+    estMin = presets.durationMinutes[0]
+  }
+  $: if (tag !== '__none__' && presets.tags.length > 0 && !presets.tags.includes(tag)) {
+    tag = presets.tags[0]
+  }
 
   async function submit() {
     if (busy || !name.trim()) return
@@ -51,7 +68,7 @@
       aria-label="预计分钟"
     />
     <select bind:value={tag} aria-label="标签">
-      {#each TAG_PRESETS as t}<option value={t}>{t}</option>{/each}
+      {#each presets.tags as t}<option value={t}>{t}</option>{/each}
       <option value="__none__">无标签</option>
     </select>
   </div>

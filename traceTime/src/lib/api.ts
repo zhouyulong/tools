@@ -70,15 +70,17 @@ export interface TaskDetail {
   events: Event[]
 }
 
+export interface TaskPresets {
+  tags: string[]
+  durationMinutes: number[]
+}
+
 export const PAUSE_REASONS = [
   { value: 'rest', label: '临时离开' },
   { value: 'disturbance', label: '被干扰' },
   { value: 'switch', label: '切换任务' },
   { value: 'other', label: '其他' },
 ] as const
-
-export const EST_PRESETS = [15, 25, 45, 60, 120] // 分钟
-export const TAG_PRESETS = ['科研', '行政', '杂务']
 
 export const createTask = (name: string, estSeconds: number, tag?: string | null, parentTaskId?: string) =>
   invoke<Task>('create_task', {
@@ -97,6 +99,17 @@ export const openHistory = () => invoke<void>('open_history')
 export const openSettings = () => invoke<void>('open_settings')
 
 export const listPaused = () => invoke<Task[]>('list_paused')
+export const getTaskPresets = () => invoke<TaskPresets>('list_task_presets')
+export const addTagPreset = (name: string) => invoke<TaskPresets>('add_tag_preset', { name })
+export const updateTagPreset = (oldName: string, newName: string) =>
+  invoke<TaskPresets>('update_tag_preset', { oldName, newName })
+export const deleteTagPreset = (name: string) => invoke<TaskPresets>('delete_tag_preset', { name })
+export const addDurationPreset = (minutes: number) =>
+  invoke<TaskPresets>('add_duration_preset', { minutes: Number(minutes) })
+export const updateDurationPreset = (oldMinutes: number, newMinutes: number) =>
+  invoke<TaskPresets>('update_duration_preset', { oldMinutes: Number(oldMinutes), newMinutes: Number(newMinutes) })
+export const deleteDurationPreset = (minutes: number) =>
+  invoke<TaskPresets>('delete_duration_preset', { minutes: Number(minutes) })
 export const taskDetail = (id: string) => invoke<TaskDetail>('task_detail', { taskId: id })
 export const getSetting = (key: string) => invoke<string | null>('get_setting', { key })
 export const setSetting = (key: string, value: string) =>

@@ -27,6 +27,7 @@
     type BackgroundMode,
   } from '../lib/settings'
   import { shouldStartWidgetDrag } from '../lib/widget-drag'
+  import { loadTaskPresets } from '../lib/taskPresets'
   import LongPauseBanner from './LongPauseBanner.svelte'
   import TaskForm from './TaskForm.svelte'
   import WidgetRunning from './WidgetRunning.svelte'
@@ -50,6 +51,7 @@
   let backgroundOpacity = DEFAULT_BACKGROUND_OPACITY
   let stopBackgroundListener: (() => void) | undefined
   let stopIdleFadeListener: (() => void) | undefined
+  let stopTaskPresetsListener: (() => void) | undefined
   let destroyed = false
 
   function resetReminderState(nextTaskId: string | null) {
@@ -161,6 +163,13 @@
     void loadIdleFadeOpacity()
     void loadLongPauseHours()
     void refreshAll()
+    void loadTaskPresets().catch(() => {})
+    void listen('task-presets-changed', () => {
+      void loadTaskPresets().catch(() => {})
+    }).then(unlisten => {
+      if (destroyed) unlisten()
+      else stopTaskPresetsListener = unlisten
+    }).catch(() => {})
     void listen<number>('idle-fade-opacity-changed', event => {
       idleFade.setFadeOpacity(event.payload / 100)
     }).then(unlisten => {
@@ -183,6 +192,7 @@
     destroyed = true
     stopBackgroundListener?.()
     stopIdleFadeListener?.()
+    stopTaskPresetsListener?.()
     if (interval !== undefined) clearInterval(interval)
     reminderTaskId = null
     pulses.clear()

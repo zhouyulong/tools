@@ -6,8 +6,13 @@ use crate::store::{OVERDUE_UPGRADE_CUTOFF_KEY, RECOVERY_SCHEDULE_MIGRATION};
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
 use rusqlite::{Connection, Error as SqlError};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::sync::Mutex;
 
+const TAG_PRESETS_KEY: &str = "tag_presets";
+const DURATION_PRESETS_KEY: &str = "duration_presets";
+const DEFAULT_TAG_PRESETS: [&str; 3] = ["科研", "行政", "杂务"];
+const DEFAULT_DURATION_PRESETS: [i64; 5] = [15, 25, 45, 60, 120];
 const PAUSE_REASONS: [&str; 4] = ["rest", "disturbance", "switch", "other"];
 pub const BACKGROUND_MODE_KEY: &str = "background_mode";
 pub const BACKGROUND_OPACITY_KEY: &str = "background_opacity";
@@ -16,6 +21,13 @@ pub const DEFAULT_BACKGROUND_OPACITY: u8 = 78;
 const WIDGET_POSITION_X_KEY: &str = "widget_position_x";
 const WIDGET_POSITION_Y_KEY: &str = "widget_position_y";
 const TASK_COLUMNS: &str = "id, name, est_seconds, status, tag, COALESCE(net_seconds, 0) AS net_seconds, created_at, finished_at, reminder_muted";
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPresetsDto {
+    pub tags: Vec<String>,
+    pub duration_minutes: Vec<i64>,
+}
 
 #[derive(Debug, Serialize, Clone)]
 pub struct TaskDto {
@@ -94,6 +106,56 @@ pub fn parse_background_opacity(value: &str) -> Result<u8, String> {
     } else {
         Err("background opacity must be 40-90".into())
     }
+}
+
+fn validate_tag_preset(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("标签不能为空".into());
+    }
+    if value.chars().count() > 20 {
+        return Err("标签最多 20 个字符".into());
+    }
+    Ok(value.to_string())
+}
+
+fn validate_duration_preset(minutes: i64) -> Result<(), String> {
+    if !(1..=1440).contains(&minutes) {
+        return Err("常用时长必须是 1–1440 的整数分钟".into());
+    }
+    Ok(())
+}
+
+fn validate_tag_presets(values: &[String]) -> Result<(), String> {
+    if values.len() > 20 {
+        return Err("标签最多 20 个".into());
+    }
+    for value in values {
+        validate_tag_preset(value)?;
+    }
+    if values
+        .iter()
+        .any(|value| values.iter().filter(|other| other == &value).count() > 1)
+    {
+        return Err("标签已存在".into());
+    }
+    Ok(())
+}
+
+fn validate_duration_presets(values: &[i64]) -> Result<(), String> {
+    if values.len() > 12 {
+        return Err("常用时长最多 12 个".into());
+    }
+    for value in values {
+        validate_duration_preset(*value)?;
+    }
+    if values
+        .iter()
+        .any(|value| values.iter().filter(|other| other == &value).count() > 1)
+    {
+        return Err("常用时长已存在".into());
+    }
+    Ok(())
 }
 
 pub fn effective_background_mode(
@@ -794,6 +856,185 @@ impl Tracker {
             .zip(y.and_then(|y| y.parse().ok())))
     }
 
+    pub fn task_presets(&self) -> Result<TaskPresetsDto, String> {
+        let conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        Self::task_presets_from_conn(&conn)
+    }
+
+    pub fn add_tag_preset(&self, name: &str) -> Result<TaskPresetsDto, String> {
+        self.mutate_tag_presets(|tags| {
+            let name = validate_tag_preset(name)?;
+            if tags.iter().any(|tag| tag == &name) {
+                return Err("标签已存在".into());
+            }
+            if tags.len() >= 20 {
+                return Err("标签最多 20 个".into());
+            }
+            tags.push(name);
+            Ok(())
+        })
+    }
+
+    pub fn update_tag_preset(
+        &self,
+        old_name: &str,
+        new_name: &str,
+    ) -> Result<TaskPresetsDto, String> {
+        self.mutate_tag_presets(|tags| {
+            let old_name = old_name.trim();
+            let position = tags
+                .iter()
+                .position(|tag| tag == old_name)
+                .ok_or_else(|| "标签不存在".to_string())?;
+            let new_name = validate_tag_preset(new_name)?;
+            if tags
+                .iter()
+                .enumerate()
+                .any(|(index, tag)| *tag == new_name && index != position)
+            {
+                return Err("标签已存在".into());
+            }
+            tags[position] = new_name;
+            Ok(())
+        })
+    }
+
+    pub fn delete_tag_preset(&self, name: &str) -> Result<TaskPresetsDto, String> {
+        self.mutate_tag_presets(|tags| {
+            let name = name.trim();
+            let position = tags
+                .iter()
+                .position(|tag| tag == name)
+                .ok_or_else(|| "标签不存在".to_string())?;
+            tags.remove(position);
+            Ok(())
+        })
+    }
+
+    pub fn add_duration_preset(&self, minutes: i64) -> Result<TaskPresetsDto, String> {
+        self.mutate_duration_presets(|durations| {
+            validate_duration_preset(minutes)?;
+            if durations.contains(&minutes) {
+                return Err("常用时长已存在".into());
+            }
+            if durations.len() >= 12 {
+                return Err("常用时长最多 12 个".into());
+            }
+            durations.push(minutes);
+            durations.sort_unstable();
+            Ok(())
+        })
+    }
+
+    pub fn update_duration_preset(
+        &self,
+        old_minutes: i64,
+        new_minutes: i64,
+    ) -> Result<TaskPresetsDto, String> {
+        self.mutate_duration_presets(|durations| {
+            validate_duration_preset(new_minutes)?;
+            let position = durations
+                .iter()
+                .position(|minutes| *minutes == old_minutes)
+                .ok_or_else(|| "常用时长不存在".to_string())?;
+            if durations
+                .iter()
+                .enumerate()
+                .any(|(index, minutes)| *minutes == new_minutes && index != position)
+            {
+                return Err("常用时长已存在".into());
+            }
+            durations[position] = new_minutes;
+            durations.sort_unstable();
+            Ok(())
+        })
+    }
+
+    pub fn delete_duration_preset(&self, minutes: i64) -> Result<TaskPresetsDto, String> {
+        self.mutate_duration_presets(|durations| {
+            let position = durations
+                .iter()
+                .position(|value| *value == minutes)
+                .ok_or_else(|| "常用时长不存在".to_string())?;
+            durations.remove(position);
+            Ok(())
+        })
+    }
+
+    fn task_presets_from_conn(conn: &Connection) -> Result<TaskPresetsDto, String> {
+        Ok(TaskPresetsDto {
+            tags: Self::preset_from_conn(conn, TAG_PRESETS_KEY, DEFAULT_TAG_PRESETS)?,
+            duration_minutes: Self::preset_from_conn(
+                conn,
+                DURATION_PRESETS_KEY,
+                DEFAULT_DURATION_PRESETS,
+            )?,
+        })
+    }
+
+    fn preset_from_conn<T, D>(conn: &Connection, key: &str, default: D) -> Result<Vec<T>, String>
+    where
+        T: DeserializeOwned,
+        D: IntoIterator,
+        D::Item: Into<T>,
+    {
+        match Self::get_setting_from_conn(conn, key)? {
+            Some(value) => serde_json::from_str(&value).map_err(|_| format!("{key} 配置无效")),
+            None => Ok(default.into_iter().map(Into::into).collect()),
+        }
+    }
+
+    fn mutate_tag_presets(
+        &self,
+        mutate: impl FnOnce(&mut Vec<String>) -> Result<(), String>,
+    ) -> Result<TaskPresetsDto, String> {
+        let mut conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut tags = Self::preset_from_conn(&tx, TAG_PRESETS_KEY, DEFAULT_TAG_PRESETS)?;
+        let duration_minutes =
+            Self::preset_from_conn(&tx, DURATION_PRESETS_KEY, DEFAULT_DURATION_PRESETS)?;
+        mutate(&mut tags)?;
+        Self::save_preset(&tx, TAG_PRESETS_KEY, &tags)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(TaskPresetsDto {
+            tags,
+            duration_minutes,
+        })
+    }
+
+    fn mutate_duration_presets(
+        &self,
+        mutate: impl FnOnce(&mut Vec<i64>) -> Result<(), String>,
+    ) -> Result<TaskPresetsDto, String> {
+        let mut conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let tags = Self::preset_from_conn(&tx, TAG_PRESETS_KEY, DEFAULT_TAG_PRESETS)?;
+        let mut duration_minutes =
+            Self::preset_from_conn(&tx, DURATION_PRESETS_KEY, DEFAULT_DURATION_PRESETS)?;
+        mutate(&mut duration_minutes)?;
+        Self::save_preset(&tx, DURATION_PRESETS_KEY, &duration_minutes)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(TaskPresetsDto {
+            tags,
+            duration_minutes,
+        })
+    }
+
+    fn save_preset<T: serde::Serialize>(
+        tx: &rusqlite::Transaction<'_>,
+        key: &str,
+        values: &[T],
+    ) -> Result<(), String> {
+        let value = serde_json::to_string(values).map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            rusqlite::params![key, value],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
     pub fn background_mode(&self) -> Result<BackgroundMode, String> {
         match self.get_setting(BACKGROUND_MODE_KEY)? {
             Some(value) => BackgroundMode::parse(&value),
@@ -832,6 +1073,16 @@ impl Tracker {
         }
         if let Some(value) = values.get(IDLE_FADE_OPACITY_KEY) {
             parse_idle_fade_opacity(value)?;
+        }
+        if let Some(value) = values.get(TAG_PRESETS_KEY) {
+            let tags = serde_json::from_str::<Vec<String>>(value)
+                .map_err(|_| "tag presets must be a JSON string array".to_string())?;
+            validate_tag_presets(&tags)?;
+        }
+        if let Some(value) = values.get(DURATION_PRESETS_KEY) {
+            let durations = serde_json::from_str::<Vec<i64>>(value)
+                .map_err(|_| "duration presets must be a JSON integer array".to_string())?;
+            validate_duration_presets(&durations)?;
         }
         let mut conn = self.conn.lock().map_err(|_| "lock poisoned")?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
@@ -1996,6 +2247,94 @@ mod tests {
                 Some(value.to_string())
             );
         }
+    }
+
+    #[test]
+    fn task_presets_default_and_support_tag_crud() {
+        let tr = t();
+        assert_eq!(
+            tr.task_presets().unwrap(),
+            TaskPresetsDto {
+                tags: ["科研".into(), "行政".into(), "杂务".into()].into(),
+                duration_minutes: [15, 25, 45, 60, 120].into(),
+            }
+        );
+
+        let added = tr.add_tag_preset("  学习  ").unwrap();
+        assert_eq!(added.tags, ["科研", "行政", "杂务", "学习"]);
+        let updated = tr.update_tag_preset("学习", "阅读").unwrap();
+        assert_eq!(updated.tags, ["科研", "行政", "杂务", "阅读"]);
+        let deleted = tr.delete_tag_preset("行政").unwrap();
+        assert_eq!(deleted.tags, ["科研", "杂务", "阅读"]);
+
+        assert!(tr.add_tag_preset("科研").is_err());
+        assert!(tr.update_tag_preset("missing", "other").is_err());
+        assert!(tr.update_tag_preset("科研", "杂务").is_err());
+        assert!(tr.delete_tag_preset("missing").is_err());
+        assert_eq!(tr.task_presets().unwrap().tags, ["科研", "杂务", "阅读"]);
+    }
+
+    #[test]
+    fn duration_presets_crud_orders_and_persists() {
+        let tr = t();
+        let added = tr.add_duration_preset(30).unwrap();
+        assert_eq!(added.duration_minutes, [15, 25, 30, 45, 60, 120]);
+        let updated = tr.update_duration_preset(30, 90).unwrap();
+        assert_eq!(updated.duration_minutes, [15, 25, 45, 60, 90, 120]);
+        let deleted = tr.delete_duration_preset(45).unwrap();
+        assert_eq!(deleted.duration_minutes, [15, 25, 60, 90, 120]);
+
+        assert!(tr.add_duration_preset(60).is_err());
+        assert!(tr.update_duration_preset(31, 70).is_err());
+        assert!(tr.update_duration_preset(60, 90).is_err());
+        assert!(tr.delete_duration_preset(31).is_err());
+        assert_eq!(
+            tr.task_presets().unwrap().duration_minutes,
+            [15, 25, 60, 90, 120]
+        );
+    }
+
+    #[test]
+    fn invalid_preset_settings_reject_the_settings_batch() {
+        let tr = t();
+        tr.set_setting("reminder_warn_percent", "80").unwrap();
+        let errors = [
+            (TAG_PRESETS_KEY, r#"["科研","科研"]"#.to_string()),
+            (TAG_PRESETS_KEY, r#"[\"  \"]"#.to_string()),
+            (DURATION_PRESETS_KEY, "[0]".to_string()),
+            (DURATION_PRESETS_KEY, "[15,15]".to_string()),
+        ];
+        for (key, value) in errors {
+            let err = tr
+                .set_settings(&[(key.to_string(), value.clone())].into())
+                .unwrap_err();
+            assert!(!err.is_empty());
+            assert_eq!(tr.get_setting(key).unwrap(), None);
+            assert_eq!(
+                tr.get_setting("reminder_warn_percent").unwrap(),
+                Some("80".into())
+            );
+        }
+    }
+
+    #[test]
+    fn task_presets_validate_content_and_limits() {
+        let mut tr = t();
+        assert!(tr.add_tag_preset("").is_err());
+        assert!(tr.add_tag_preset("0123456789012345678901").is_err());
+        assert!(tr.add_duration_preset(0).is_err());
+        assert!(tr.add_duration_preset(1441).is_err());
+
+        for index in 0..17 {
+            tr.add_tag_preset(&format!("tag-{index}")).unwrap();
+        }
+        assert!(tr.add_tag_preset("overflow").is_err());
+
+        tr = t();
+        for minutes in [1, 2, 3, 4, 5, 6, 7] {
+            tr.add_duration_preset(minutes).unwrap();
+        }
+        assert!(tr.add_duration_preset(13).is_err());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { applyBackgroundMode, getSetting, getWidgetBackgroundMode, saveSettings, setIdleFadeOpacity, type BackgroundModeResult } from '../lib/api'
+  import TaskPresetsSettings from './TaskPresetsSettings.svelte'
   import {
     SETTINGS,
     defaultSettings,
@@ -178,6 +179,8 @@
       </div>
       <p class="settings-note">数值越高越清楚；默认 20%。闲置 10 秒后生效。</p>
     </section>
+
+    <TaskPresetsSettings disabled={saving} />
 
     <section>
       <label class="switch-row">
