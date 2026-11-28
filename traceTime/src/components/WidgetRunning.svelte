@@ -1,7 +1,7 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy } from 'svelte'
   import type { ReminderConfig, Task } from '../lib/api'
-  import { pause, resume, finishTask, abandonTask, openSettings, PAUSE_REASONS } from '../lib/api'
+  import { pause, resume, finishTask, abandonTask, openHistory, openSettings, PAUSE_REASONS } from '../lib/api'
   import { pausedChipLayout } from '../lib/pausedChips'
   import { fmtHMS } from '../lib/format'
   import { taskCountdown, reminderLevel, type ReminderPulse } from '../lib/reminder'
@@ -16,9 +16,12 @@
   export let onMuteReminder: (expectedTaskId: string) => Promise<Task> = async () => task
 
   const dispatch = createEventDispatcher<{ switching: boolean; switched: void; layout: void }>()
+  const CONFIRM_TIMEOUT_MS = 4000
 
   let mode: 'normal' | 'pause-menu' | 'switch-form' = 'normal'
   let confirmAbandon = false
+  let confirmComplete = false
+  let confirmTimer: ReturnType<typeof setTimeout> | undefined
   let error = ''
   let busy = false
   let switchParentId: string | null = null
@@ -40,7 +43,7 @@
   }
   $: if (task.id !== confirmationTaskId) {
     confirmationTaskId = task.id
-    confirmAbandon = false
+    resetConfirmations()
   }
 
   function pausedFor(item: Task) {
@@ -52,8 +55,21 @@
     if (busy) return
     busy = true
     error = ''
-    try { await action() } catch (e) { error = String(e) }
+    try { await action() }
+    catch (e) {
+      error = String(e)
+      resetConfirmations()
+    }
     finally { busy = false }
+  }
+
+  function resetConfirmations() {
+    confirmComplete = false
+    confirmAbandon = false
+    if (confirmTimer !== undefined) {
+      clearTimeout(confirmTimer)
+      confirmTimer = undefined
+    }
   }
 
   async function doPause(reason: string) {
@@ -88,6 +104,15 @@
   }
 
   function doFinish() {
+    if (busy) return
+    confirmAbandon = false
+    if (!confirmComplete) {
+      confirmComplete = true
+      clearTimeout(confirmTimer)
+      confirmTimer = setTimeout(resetConfirmations, CONFIRM_TIMEOUT_MS)
+      return
+    }
+    resetConfirmations()
     const expectedTaskId = task.id
     void act(() => finishTask(expectedTaskId))
   }
@@ -95,6 +120,9 @@
   function doAbandon() {
     if (busy) return
     if (!confirmAbandon) {
+      confirmComplete = false
+      clearTimeout(confirmTimer)
+      confirmTimer = undefined
       confirmAbandon = true
       return
     }
@@ -114,7 +142,10 @@
     })
   }
 
-  onDestroy(() => dispatch('switching', false))
+  onDestroy(() => {
+    if (confirmTimer !== undefined) clearTimeout(confirmTimer)
+    dispatch('switching', false)
+  })
 </script>
 
 <div class="widget" class:due-state={dueState} class:near-state={visualLevel === 'near'} class:due-pulse={pulse?.level === 'due'}>
@@ -128,6 +159,7 @@
       <span class="name">{task.name}</span>
       <span class="head-actions">
         <span class="tag">{task.tag ?? ''}</span>
+        <button class="ghost-button" type="button" title="任务页" aria-label="任务页" on:click={openHistory}>任务</button>
         <button class="settings-button" type="button" title="提醒设置" aria-label="提醒设置" on:click={openSettings}>⚙</button>
       </span>
     </div>
@@ -168,7 +200,9 @@
             </button>
           {/if}
           <button disabled={busy} title="暂停" on:click={() => (mode = 'pause-menu')}>⏸</button>
-          <button disabled={busy} title="完成" on:click={doFinish}>✔</button>
+          <button disabled={busy} title={confirmComplete ? '再次点击确认完成' : '完成'} on:click={doFinish}>
+            {confirmComplete ? '确认完成?' : '✔'}
+          </button>
           <button disabled={busy} title="放弃" on:click={doAbandon}>{confirmAbandon ? '确认放弃?' : '✕'}</button>
         </span>
       </div>
@@ -177,7 +211,9 @@
         <span class="rem paused">已暂停</span>
         <span class="actions">
           <button disabled={busy} title="继续" on:click={doResume}>▶</button>
-          <button disabled={busy} title="完成" on:click={doFinish}>✔</button>
+          <button disabled={busy} title={confirmComplete ? '再次点击确认完成' : '完成'} on:click={doFinish}>
+            {confirmComplete ? '确认完成?' : '✔'}
+          </button>
           <button disabled={busy} title="放弃" on:click={doAbandon}>{confirmAbandon ? '确认放弃?' : '✕'}</button>
         </span>
       </div>
@@ -209,21 +245,24 @@
   .name { min-width: 0; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .head-actions { display: flex; flex: none; height: 14px; align-items: center; gap: 2px; overflow: hidden; }
   .tag { flex: none; max-width: 48px; overflow: hidden; text-overflow: ellipsis; font-size: 10px; opacity: 0.6; }
+  .head .ghost-button { flex: none; height: 14px; min-height: 0; padding: 0 3px; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 4px; line-height: 12px; background: none; color: #c8c9cc; cursor: pointer; font-size: 9px; }
+  .head .ghost-button:hover { background: rgba(255, 255, 255, 0.08); }
   .head .settings-button { flex: none; width: 15px; height: 14px; min-height: 0; padding: 0; border: 0; line-height: 14px; background: none; color: #c8c9cc; cursor: pointer; font-size: 10px; }
-  .time { height: 28px; line-height: 28px; font-size: 26px; font-variant-numeric: tabular-nums; text-align: center; }
-  .time.warn { color: #f1c40f; }
-  .time.near { color: #e67e22; font-size: 28px; }
-  .time.due, .time.overdue, .widget.due-state .rem { color: #e74c3c; }
+  .time { height: 28px; line-height: 28px; font-size: 26px; font-weight: 500; font-variant-numeric: tabular-nums; text-align: center; }
+  .time.warn { color: #f1c40f; font-weight: 600; font-size: 27px; }
+  .time.near { color: #e67e22; font-weight: 700; font-size: 28px; }
+  .time.due, .time.overdue { color: #e74c3c; font-weight: 800; font-size: 29px; }
+  .widget.due-state .rem { color: #e74c3c; }
   .pulse-overlay { position: absolute; z-index: -1; inset: 0; pointer-events: none; }
   .pulse-overlay { --pulse-color: rgba(231, 76, 60, 0.24); animation: pulse-glow 3s ease-out; }
   .pulse-overlay[data-level='warn'] { --pulse-color: rgba(241, 196, 15, 0.18); }
   .pulse-overlay[data-level='near'] { --pulse-color: rgba(230, 126, 34, 0.22); }
-  .foot { display: flex; height: 20px; justify-content: space-between; align-items: center; gap: 2px; font-size: 10px; }
+  .foot { display: flex; height: 24px; justify-content: space-between; align-items: center; gap: 6px; font-size: 10px; }
   .rem { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .paused { opacity: 0.6; }
-  .actions { display: flex; flex: none; }
-  .actions button { height: 20px; border: none; background: none; cursor: pointer; font-size: 12px; padding: 1px 3px; }
-  .actions button.mute { font-size: 10px; padding-inline: 1px; }
+  .actions { display: flex; flex: none; gap: 6px; }
+  .actions button { min-width: 28px; height: 24px; box-sizing: border-box; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 6px; background: rgba(255, 255, 255, 0.08); cursor: pointer; font-size: 12px; padding: 2px 8px; line-height: 18px; }
+  .actions button.mute { font-size: 10px; padding-inline: 4px; }
   .pause-menu { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: 20px; height: 44px; margin-top: 6px; gap: 4px; }
   .pause-menu button { width: 100%; min-width: 0; height: 20px; font-size: 10px; padding: 1px 2px; cursor: pointer; }
   .pause-menu button.cancel { opacity: 0.6; }

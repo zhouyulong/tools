@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { listFinished, taskDetail, deleteTask, deleteTasks, type Task, type TaskDetail } from '../lib/api'
+  import { listFinished, taskDetail, deleteTask, deleteTasks, retryDidaSync, type Task, type TaskDetail, type DidaSyncError } from '../lib/api'
   import { exportTaskDetail, exportTaskDetails } from '../lib/taskExport'
   import { historyTimeline, wallClockSeconds, segmentSeconds, durationPercent } from '../lib/history'
   import { fmtHMS } from '../lib/format'
@@ -20,6 +20,7 @@
   let selectedIds: string[] = []
   let confirmBatchDelete = false
   let exporting = false
+  let retryingDida = false
   const deletedIds = new Set<string>()
 
   $: timeline = historyTimeline(selected)
@@ -49,6 +50,33 @@
     if (delta > 0) return `超 ${fmtHMS(delta)}`
     if (delta < 0) return `少 ${fmtHMS(-delta)}`
     return '准时'
+  }
+
+  function didaStatusText(task: Task): string {
+    if (task.dida_sync_status === 'success') return '已回写'
+    if (task.dida_sync_status === 'pending') return '回写中'
+    if (task.dida_sync_status === 'failed') return '回写失败'
+    return '滴答任务'
+  }
+
+  function didaStatusClass(task: Task): string {
+    return task.dida_sync_status ?? 'linked'
+  }
+
+  function hasDidaLink(task: Task): boolean {
+    return task.dida_project_id !== null && task.dida_task_id !== null
+  }
+
+  function canRetryDida(task: Task): boolean {
+    return hasDidaLink(task) && task.dida_sync_status !== 'success'
+  }
+
+  function didaErrorLabel(error: DidaSyncError): string {
+    if (error.kind === 'cli_missing') return 'DIDA CLI 缺失'
+    if (error.kind === 'not_logged_in') return 'DIDA 未登录'
+    if (error.kind === 'timeout') return 'DIDA 请求超时'
+    if (error.kind === 'parse') return 'DIDA 输出解析失败'
+    return 'DIDA 网络失败'
   }
 
   function localTime(value: string): string {
@@ -177,6 +205,23 @@
     }
   }
 
+  async function retryDida(task: Task) {
+    if (retryingDida) return
+    retryingDida = true
+    error = ''
+    try {
+      await retryDidaSync(task.id)
+      await Promise.all([reload(), task.id === selectedId ? select(task) : Promise.resolve()])
+    } catch (e) {
+      error = e && typeof e === 'object' && 'kind' in e
+        ? `${didaErrorLabel(e as DidaSyncError)}：${String((e as { message?: unknown }).message)}`
+        : String(e)
+      if (task.id === selectedId) await select(task)
+    } finally {
+      retryingDida = false
+    }
+  }
+
   async function exportMany() {
     if (deleting || exporting || selectedIds.length === 0) return
     const ids = [...selectedIds]
@@ -263,6 +308,7 @@
               <span class="checkbox-mark" class:checked={selectedIds.includes(task.id)} aria-hidden="true"></span>
               <strong>{task.name}</strong>
               {#if task.status === 'abandoned'}<span class="badge">已放弃</span>{/if}
+              {#if hasDidaLink(task)}<span class="badge dida {didaStatusClass(task)}">{didaStatusText(task)}</span>{/if}
             </span>
             <span class="task-meta">
               <span>净 {fmtHMS(task.net_seconds)} · 预计 {fmtHMS(task.est_seconds)}</span>
@@ -285,6 +331,18 @@
         <h3>{selected.task.name}</h3>
         {#if selected.task.status === 'abandoned'}<span class="badge">已放弃</span>{/if}
       </div>
+      {#if hasDidaLink(selected.task)}
+        <div class="dida-status">
+          <span class="badge dida {didaStatusClass(selected.task)}">{didaStatusText(selected.task)}</span>
+          {#if selected.task.dida_synced_at}<small>回写时间 {localTime(selected.task.dida_synced_at)}</small>{/if}
+          {#if canRetryDida(selected.task)}
+            <button disabled={retryingDida} on:click={() => { if (selected) retryDida(selected.task) }}>
+              {retryingDida ? '正在重试…' : '重试回写'}
+            </button>
+          {/if}
+          {#if selected.task.dida_sync_error}<p class="dida-error">{selected.task.dida_sync_error}</p>{/if}
+        </div>
+      {/if}
       <div class="delete-actions">
         <button disabled={deleting} on:click={exportSelected}>{exporting ? '正在导出…' : '导出'}</button>
         <button disabled={deleting} on:click={removeSelected}>{deleting ? '正在删除…' : confirmDeleteId === selected.task.id ? '确认删除' : '删除'}</button>
@@ -389,6 +447,13 @@
   em { color: #7fc89a; font-style: normal; }
   .over { color: #ef7b70 !important; }
   .badge { flex: none; padding: 2px 5px; border-radius: 999px; color: #f0aaa4; background: rgba(207, 87, 77, 0.2); font-size: 9px; }
+  .badge.dida { color: #a5d7ba; background: rgba(57, 169, 107, 0.2); }
+  .badge.dida.pending { color: #f3c272; background: rgba(241, 196, 15, 0.16); }
+  .badge.dida.failed { color: #ffb2ab; background: rgba(207, 87, 77, 0.22); }
+  .dida-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; color: #aeb2b8; font-size: 10px; }
+  .dida-status button { height: 20px; padding: 1px 6px; cursor: pointer; font-size: 10px; }
+  .dida-status button:disabled { cursor: default; opacity: 0.55; }
+  .dida-error { flex-basis: 100%; margin: 3px 0 0; color: #ffb2ab; font-size: 10px; word-break: break-word; }
   section { min-width: 0; min-height: 0; padding: 18px; overflow-y: auto; }
   h3 { margin: 0; font-size: 18px; }
   .delete-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; color: #aeb2b8; font-size: 10px; }

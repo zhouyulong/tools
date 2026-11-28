@@ -101,6 +101,13 @@ test('an early reminder deadline changes color without ending the actual countdo
   assert.doesNotMatch(due, /已到期|超时 \+|静音超时通知/)
 })
 
+test('timer digit emphasis exposes a distinct class for each reminder level', () => {
+  assert.match(runningWidgetAt(46), /class="time[^"]*\bwarn\b/)
+  assert.match(runningWidgetAt(55), /class="time[^"]*\bnear\b/)
+  assert.match(runningWidgetAt(57), /class="time[^"]*\bdue\b/)
+  assert.match(runningWidgetAt(58), /class="time[^"]*\boverdue\b/)
+})
+
 test('at 150% the mute button and actual overtime precede the red reminder state', () => {
   const config = { ...reminderConfig, duePercent: 150 }
   assert.doesNotMatch(runningWidgetAt(59, config), /静音超时通知/)

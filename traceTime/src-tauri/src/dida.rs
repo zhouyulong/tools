@@ -1,0 +1,621 @@
+use serde::Serialize;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+pub const DEFAULT_DIDA_CLI_PATH: &str = "dida";
+pub const DIDA_SYNC_ENABLED_KEY: &str = "dida_sync_enabled";
+pub const DIDA_CLI_PATH_KEY: &str = "dida_cli_path";
+pub const DIDA_USERNAME_KEY: &str = "dida_username";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DidaError {
+    CliMissing { message: String },
+    NotLoggedIn { message: String },
+    Timeout { message: String },
+    Parse { message: String },
+    Network { message: String },
+}
+
+impl DidaError {
+    pub fn message(&self) -> &str {
+        match self {
+            DidaError::CliMissing { message }
+            | DidaError::NotLoggedIn { message }
+            | DidaError::Timeout { message }
+            | DidaError::Parse { message }
+            | DidaError::Network { message } => message,
+        }
+    }
+
+    fn cli_missing(message: impl Into<String>) -> Self {
+        DidaError::CliMissing {
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for DidaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = match self {
+            DidaError::CliMissing { .. } => "DIDA CLI 缺失",
+            DidaError::NotLoggedIn { .. } => "DIDA 未登录",
+            DidaError::Timeout { .. } => "DIDA 请求超时",
+            DidaError::Parse { .. } => "DIDA 输出解析失败",
+            DidaError::Network { .. } => "DIDA 网络失败",
+        };
+        write!(f, "{label}: {}", self.message())
+    }
+}
+
+/// Injectable CLI boundary. Implementations must not use a shell.
+pub trait DidaRunner: Send + Sync {
+    fn run(&self, cli_path: &str, args: &[String]) -> Result<String, DidaError>;
+}
+
+pub struct SystemDidaRunner {
+    timeout: Duration,
+}
+
+impl Default for SystemDidaRunner {
+    fn default() -> Self {
+        Self::with_timeout(Duration::from_secs(20))
+    }
+}
+
+impl SystemDidaRunner {
+    pub fn with_timeout(timeout: Duration) -> Self {
+        Self { timeout }
+    }
+}
+
+impl DidaRunner for SystemDidaRunner {
+    fn run(&self, cli_path: &str, args: &[String]) -> Result<String, DidaError> {
+        let mut child = Command::new(cli_path)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                    DidaError::cli_missing(format!("无法启动 DIDA CLI `{cli_path}`: {error}"))
+                }
+                _ => DidaError::Network {
+                    message: format!("无法启动 DIDA CLI `{cli_path}`: {error}"),
+                },
+            })?;
+
+        // Reader threads avoid pipe-buffer deadlocks while the poll loop waits.
+        let mut stdout_handle = child.stdout.take().expect("stdout piped");
+        let mut stderr_handle = child.stderr.take().expect("stderr piped");
+        let stdout_reader = std::thread::spawn(move || {
+            let mut output = String::new();
+            let _ = stdout_handle.read_to_string(&mut output);
+            output
+        });
+        let stderr_reader = std::thread::spawn(move || {
+            let mut output = String::new();
+            let _ = stderr_handle.read_to_string(&mut output);
+            output
+        });
+
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() >= self.timeout => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(DidaError::Timeout {
+                        message: format!("DIDA CLI 在 {} 秒内未返回", self.timeout.as_secs()),
+                    });
+                }
+                Ok(None) => std::thread::sleep(POLL_INTERVAL),
+                Err(error) => {
+                    return Err(DidaError::Network {
+                        message: format!("等待 DIDA CLI 失败: {error}"),
+                    });
+                }
+            }
+        };
+        let stdout = stdout_reader.join().unwrap_or_default();
+        let stderr = stderr_reader.join().unwrap_or_default();
+
+        if status.success() {
+            return Ok(stdout);
+        }
+        Err(classify_cli_failure(&stderr))
+    }
+}
+
+fn classify_cli_failure(stderr: &str) -> DidaError {
+    let normalized = stderr.to_lowercase();
+    let login_markers = [
+        "not logged in",
+        "please login",
+        "unauthorized",
+        "login required",
+        "401",
+    ];
+    if login_markers
+        .iter()
+        .any(|marker| normalized.contains(marker))
+    {
+        DidaError::NotLoggedIn {
+            message: stderr.trim().to_string(),
+        }
+    } else {
+        DidaError::Network {
+            message: if stderr.trim().is_empty() {
+                "DIDA CLI 返回失败，且未提供错误信息".to_string()
+            } else {
+                stderr.trim().to_string()
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DidaCandidateDto {
+    pub project_id: String,
+    pub task_id: String,
+    pub title: String,
+    pub note: Option<String>,
+    pub due_date: Option<String>,
+    pub assignee: Option<String>,
+    pub owner_known: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DidaIgnoredTaskDto {
+    pub project_id: String,
+    pub task_id: String,
+    pub title: Option<String>,
+    pub ignored_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawCandidate {
+    pub(crate) project_id: String,
+    pub(crate) task_id: String,
+    pub(crate) title: String,
+    pub(crate) note: Option<String>,
+    pub(crate) due_date: Option<String>,
+    pub(crate) assignee: Option<String>,
+    pub(crate) member_self_name: Option<String>,
+}
+
+fn text_field(value: &serde_json::Value, keys: &[&str]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| value.get(*key))
+        .and_then(|v| v.as_str())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Parses the documented `dida task search --json` shape. The root may be an
+/// array or an object that nests the array under `tasks` or `data`.
+pub(crate) fn parse_search_output(raw: &str) -> Result<Vec<RawCandidate>, DidaError> {
+    let root: serde_json::Value = serde_json::from_str(raw).map_err(|error| DidaError::Parse {
+        message: error.to_string(),
+    })?;
+    let items = if let Some(array) = root.as_array() {
+        array.as_slice()
+    } else if let Some(array) = root.get("tasks").and_then(|v| v.as_array()) {
+        array.as_slice()
+    } else if let Some(array) = root.get("data").and_then(|v| v.as_array()) {
+        array.as_slice()
+    } else {
+        return Err(DidaError::Parse {
+            message: "DIDA 搜索输出缺少任务数组".to_string(),
+        });
+    };
+
+    let mut candidates = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let project_id =
+            text_field(item, &["projectId", "project_id"]).ok_or(DidaError::Parse {
+                message: format!("第 {index} 个任务缺少 projectId"),
+            })?;
+        let task_id = text_field(item, &["id", "taskId", "task_id"]).ok_or(DidaError::Parse {
+            message: format!("第 {index} 个任务缺少 id"),
+        })?;
+        let title = text_field(item, &["title", "name"]).ok_or(DidaError::Parse {
+            message: format!("第 {index} 个任务缺少 title"),
+        })?;
+        let note = text_field(item, &["note", "content", "desc"]);
+        let due_date = text_field(
+            item,
+            &["dueDate", "due_date", "due", "startDate", "start_date"],
+        );
+        let assignee = text_field(item, &["assignee", "owner", "username"]);
+        let member_self_name = item
+            .get("members")
+            .and_then(|members| members.as_array())
+            .and_then(|members| {
+                members.iter().find_map(|member| {
+                    let is_self = member
+                        .get("self")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if !is_self {
+                        return None;
+                    }
+                    text_field(member, &["username", "name", "userId", "id"])
+                })
+            });
+        candidates.push(RawCandidate {
+            project_id,
+            task_id,
+            title,
+            note,
+            due_date,
+            assignee,
+            member_self_name,
+        });
+    }
+    Ok(candidates)
+}
+
+/// Username filter first; project member `self=true` second; otherwise the
+/// candidate is still returned but is flagged as `owner_known = false`.
+pub(crate) fn owner_state(
+    candidate: &RawCandidate,
+    username: Option<&str>,
+) -> Option<(Option<String>, bool)> {
+    if let Some(username) = username.map(str::trim).filter(|v| !v.is_empty()) {
+        return candidate
+            .assignee
+            .as_ref()
+            .filter(|assignee| assignee.eq_ignore_ascii_case(username))
+            .map(|assignee| (Some(assignee.clone()), true));
+    }
+    if let Some(member_name) = candidate.member_self_name.as_ref() {
+        return Some((Some(member_name.clone()), true));
+    }
+    Some((candidate.assignee.clone(), false))
+}
+
+pub(crate) fn search_command_args(
+    due_from: Option<&str>,
+    due_to: Option<&str>,
+) -> Result<Vec<String>, DidaError> {
+    let mut args = vec![
+        "task".to_string(),
+        "search".to_string(),
+        "--json".to_string(),
+        "--status".to_string(),
+        "0".to_string(),
+    ];
+    if let Some(from) = due_from {
+        args.push("--due-from".to_string());
+        args.push(validate_date(from)?);
+    }
+    if let Some(to) = due_to {
+        args.push("--due-to".to_string());
+        args.push(validate_date(to)?);
+    }
+    Ok(args)
+}
+
+fn validate_date(value: &str) -> Result<String, DidaError> {
+    chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map(|date| date.format("%Y-%m-%d").to_string())
+        .map_err(|_| DidaError::Parse {
+            message: format!("日期格式必须是 YYYY-MM-DD: {value}"),
+        })
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct CompletionSummary<'a> {
+    pub id: &'a str,
+    pub started_at: &'a str,
+    pub finished_at: &'a str,
+    pub net_seconds: i64,
+    pub gross_seconds: i64,
+    pub est_seconds: i64,
+    pub pause_count: i64,
+}
+
+pub(crate) fn completion_summary(summary: &CompletionSummary<'_>) -> String {
+    let deviation = summary.net_seconds - summary.est_seconds;
+    let pause_total = (summary.gross_seconds - summary.net_seconds).max(0);
+    format!(
+        "[traceTime 完成摘要]\ntraceTime ID: {}\n开始时间: {}\n完成时间: {}\n净耗时: {} 秒\n墙钟耗时: {} 秒\n预计时长: {} 秒\n偏差: {} 秒\n暂停次数: {}\n暂停总时长: {} 秒\n由 traceTime 标注",
+        summary.id,
+        summary.started_at,
+        summary.finished_at,
+        summary.net_seconds,
+        summary.gross_seconds,
+        summary.est_seconds,
+        deviation,
+        summary.pause_count,
+        pause_total,
+    )
+}
+
+pub(crate) fn trace_marker(id: &str) -> String {
+    format!("traceTime ID: {id}")
+}
+
+pub(crate) fn contains_summary_marker(content: &str, id: &str) -> bool {
+    content.contains(&trace_marker(id))
+}
+
+/// Appends one deterministic summary; an existing marker short-circuits.
+pub(crate) fn content_with_summary(content: &str, summary: &str, id: &str) -> String {
+    if contains_summary_marker(content, id) {
+        return content.to_string();
+    }
+    if content.trim().is_empty() {
+        summary.to_string()
+    } else {
+        format!("{}\n\n{summary}", content.trim_end())
+    }
+}
+
+pub(crate) fn show_command_args(project_id: &str, task_id: &str) -> Vec<String> {
+    vec![
+        "task".to_string(),
+        "show".to_string(),
+        "--json".to_string(),
+        "--project-id".to_string(),
+        project_id.to_string(),
+        "--task-id".to_string(),
+        task_id.to_string(),
+    ]
+}
+
+pub(crate) fn update_command_args(project_id: &str, task_id: &str, content: &str) -> Vec<String> {
+    vec![
+        "task".to_string(),
+        "update".to_string(),
+        "--project-id".to_string(),
+        project_id.to_string(),
+        "--task-id".to_string(),
+        task_id.to_string(),
+        "--status".to_string(),
+        "completed".to_string(),
+        "--content".to_string(),
+        content.to_string(),
+    ]
+}
+
+/// Reads the task body from `dida task show --json`.
+pub(crate) fn parse_task_content(raw: &str) -> Result<String, DidaError> {
+    let root: serde_json::Value = serde_json::from_str(raw).map_err(|error| DidaError::Parse {
+        message: error.to_string(),
+    })?;
+    let task = root.get("task").unwrap_or(&root);
+    text_field(task, &["content", "note", "desc"]).ok_or(DidaError::Parse {
+        message: "DIDA 任务详情缺少 content 字段".to_string(),
+    })
+}
+
+pub type SharedRunner = Arc<dyn DidaRunner>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_object_root_with_flexible_keys() {
+        let raw = r#"{
+          "tasks": [
+            {
+              "id": "t-1",
+              "projectId": "p-1",
+              "title": "写论文",
+              "content": "先做实验",
+              "dueDate": "2026-11-28",
+              "assignee": "zhang",
+              "members": [
+                {"username": "zhang", "self": false},
+                {"username": "li", "self": true}
+              ]
+            }
+          ]
+        }"#;
+        let parsed = parse_search_output(raw).unwrap();
+        assert_eq!(parsed.len(), 1);
+        let candidate = &parsed[0];
+        assert_eq!(candidate.project_id, "p-1");
+        assert_eq!(candidate.task_id, "t-1");
+        assert_eq!(candidate.title, "写论文");
+        assert_eq!(candidate.note.as_deref(), Some("先做实验"));
+        assert_eq!(candidate.due_date.as_deref(), Some("2026-11-28"));
+        assert_eq!(candidate.assignee.as_deref(), Some("zhang"));
+        assert_eq!(candidate.member_self_name.as_deref(), Some("li"));
+    }
+
+    #[test]
+    fn parses_array_root_and_snake_case_keys() {
+        let raw = r#"[{"task_id":"t-2","project_id":"p-2","title":"B"}]"#;
+        let parsed = parse_search_output(raw).unwrap();
+        assert_eq!(parsed[0].task_id, "t-2");
+    }
+
+    #[test]
+    fn malformed_output_returns_parse_error() {
+        assert!(matches!(
+            parse_search_output("not json"),
+            Err(DidaError::Parse { .. })
+        ));
+        assert!(matches!(
+            parse_search_output(r#"{"other": []}"#),
+            Err(DidaError::Parse { .. })
+        ));
+        assert!(matches!(
+            parse_search_output(r#"[{"projectId":"p"}]"#),
+            Err(DidaError::Parse { .. })
+        ));
+    }
+
+    #[test]
+    fn username_filter_wins_over_member_self() {
+        let candidate = RawCandidate {
+            project_id: "p".into(),
+            task_id: "t".into(),
+            title: "T".into(),
+            note: None,
+            due_date: None,
+            assignee: Some("li".into()),
+            member_self_name: Some("li".into()),
+        };
+        // Configured username is authoritative: a different assignee is filtered out.
+        assert_eq!(owner_state(&candidate, Some("zhang")), None);
+        assert_eq!(
+            owner_state(&candidate, Some("li")),
+            Some((Some("li".into()), true))
+        );
+    }
+
+    #[test]
+    fn member_self_is_used_without_username_and_unknown_owner_is_flagged() {
+        let with_self = RawCandidate {
+            project_id: "p".into(),
+            task_id: "t".into(),
+            title: "T".into(),
+            note: None,
+            due_date: None,
+            assignee: None,
+            member_self_name: Some("li".into()),
+        };
+        assert_eq!(
+            owner_state(&with_self, None),
+            Some((Some("li".into()), true))
+        );
+        let unknown = RawCandidate {
+            member_self_name: None,
+            assignee: None,
+            ..with_self
+        };
+        assert_eq!(owner_state(&unknown, None), Some((None, false)));
+    }
+
+    #[test]
+    fn search_args_include_only_requested_bounds() {
+        let unlimited = search_command_args(None, None).unwrap();
+        assert_eq!(
+            unlimited,
+            ["task", "search", "--json", "--status", "0"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        );
+        let ranged = search_command_args(Some("2026-11-01"), Some("2026-11-30")).unwrap();
+        assert!(ranged.contains(&"--due-from".to_string()));
+        assert!(ranged.contains(&"--due-to".to_string()));
+        assert!(matches!(
+            search_command_args(Some("2026/11/01"), None),
+            Err(DidaError::Parse { .. })
+        ));
+    }
+
+    #[test]
+    fn summary_is_deterministic_and_contains_all_fields() {
+        let summary = completion_summary(&CompletionSummary {
+            id: "task-uuid",
+            started_at: "2026-11-28T09:00:00+08:00",
+            finished_at: "2026-11-28T09:40:00+08:00",
+            net_seconds: 2100,
+            gross_seconds: 2400,
+            est_seconds: 1800,
+            pause_count: 2,
+        });
+        assert!(summary.contains("traceTime ID: task-uuid"));
+        assert!(summary.contains("净耗时: 2100 秒"));
+        assert!(summary.contains("墙钟耗时: 2400 秒"));
+        assert!(summary.contains("偏差: 300 秒"));
+        assert!(summary.contains("暂停次数: 2"));
+        assert!(summary.contains("暂停总时长: 300 秒"));
+        assert!(summary.contains("由 traceTime 标注"));
+        let repeated = completion_summary(&CompletionSummary {
+            id: "task-uuid",
+            started_at: "2026-11-28T09:00:00+08:00",
+            finished_at: "2026-11-28T09:40:00+08:00",
+            net_seconds: 2100,
+            gross_seconds: 2400,
+            est_seconds: 1800,
+            pause_count: 2,
+        });
+        assert_eq!(summary, repeated);
+    }
+
+    #[test]
+    fn summary_marker_prevents_duplicate_content() {
+        let summary = completion_summary(&CompletionSummary {
+            id: "t",
+            started_at: "s",
+            finished_at: "f",
+            net_seconds: 1,
+            gross_seconds: 1,
+            est_seconds: 1,
+            pause_count: 0,
+        });
+        let once = content_with_summary("已有内容", &summary, "t");
+        assert!(once.contains("已有内容"));
+        assert!(once.contains("traceTime ID: t"));
+        let twice = content_with_summary(&once, &summary, "t");
+        assert_eq!(once, twice);
+        let empty = content_with_summary("", &summary, "t");
+        assert_eq!(empty, summary);
+    }
+
+    #[test]
+    fn task_content_parsing_accepts_wrapped_and_flat_shapes() {
+        assert_eq!(
+            parse_task_content(r#"{"task": {"content": "正文"}}"#).unwrap(),
+            "正文"
+        );
+        assert_eq!(
+            parse_task_content(r#"{"content":"  abc  "}"#).unwrap(),
+            "abc"
+        );
+        assert!(matches!(
+            parse_task_content(r#"{"id":"t"}"#),
+            Err(DidaError::Parse { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_runner_classifies_success_and_cli_failure() {
+        let runner = SystemDidaRunner::default();
+        assert_eq!(runner.run("true", &[]).unwrap(), "");
+        let error = runner.run("false", &[]).unwrap_err();
+        assert!(matches!(error, DidaError::Network { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn system_runner_reports_timeout_and_missing_cli() {
+        let runner = SystemDidaRunner::with_timeout(Duration::from_millis(150));
+        assert!(matches!(
+            runner.run("sleep", &["1".to_string()]),
+            Err(DidaError::Timeout { .. })
+        ));
+        assert!(matches!(
+            runner.run("definitely-not-dida-cli", &[]),
+            Err(DidaError::CliMissing { .. })
+        ));
+    }
+
+    #[test]
+    fn cli_failure_classification_detects_login_errors() {
+        assert!(matches!(
+            classify_cli_failure("error: not logged in"),
+            DidaError::NotLoggedIn { .. }
+        ));
+        assert!(matches!(
+            classify_cli_failure("network unreachable"),
+            DidaError::Network { .. }
+        ));
+    }
+}

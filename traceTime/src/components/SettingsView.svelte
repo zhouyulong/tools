@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { applyBackgroundMode, getSetting, getWidgetBackgroundMode, saveSettings, setIdleFadeOpacity, type BackgroundModeResult } from '../lib/api'
+  import { applyBackgroundMode, getSetting, getWidgetBackgroundMode, listDidaCandidates, saveSettings, setIdleFadeOpacity, type BackgroundModeResult, type DidaSyncError } from '../lib/api'
   import TaskPresetsSettings from './TaskPresetsSettings.svelte'
+  import DidaIgnoredTasks from './DidaIgnoredTasks.svelte'
   import {
     SETTINGS,
     defaultSettings,
@@ -29,6 +30,10 @@
   let backgroundResult: BackgroundModeResult | undefined
 
   const spec = (key: ReminderSettingKey) => SETTINGS.find(item => item.key === key)!
+  let diagnosingDida = false
+  let didaDiagnostic = ''
+  let didaDiagnosticError: DidaSyncError | null = null
+
 
   function edit(key: SettingKey, value: string) {
     if (saving) return
@@ -86,6 +91,26 @@
       errors = [`保存失败：${String(error)}`]
     } finally {
       saving = false
+    }
+  }
+
+  async function diagnoseDida() {
+    if (diagnosingDida) return
+    diagnosingDida = true
+    didaDiagnostic = ''
+    didaDiagnosticError = null
+    try {
+      // A one-day historical range validates the configured CLI and login/network path
+      // without mutating the queue. Result rows are discarded.
+      await listDidaCandidates({ dueFrom: '1970-01-01', dueTo: '1970-01-01' })
+      didaDiagnostic = '连接正常'
+    } catch (error) {
+      didaDiagnosticError = error && typeof error === 'object' && 'kind' in error
+        ? error as DidaSyncError
+        : null
+      didaDiagnostic = `诊断失败：${String(error)}`
+    } finally {
+      diagnosingDida = false
     }
   }
 
@@ -181,6 +206,53 @@
     </section>
 
     <TaskPresetsSettings disabled={saving} />
+
+    <section>
+      <h2>滴答同步</h2>
+      <label class="switch-row">
+        <span>启用完成后回写</span>
+        <input
+          type="checkbox"
+          disabled={saving}
+          checked={values.dida_sync_enabled === 'true'}
+          on:change={(event) => edit('dida_sync_enabled', String(event.currentTarget.checked))}
+        />
+      </label>
+      <label class="number-row">
+        <span>CLI 路径</span>
+        <input
+          aria-label="DIDA CLI 路径"
+          type="text"
+          disabled={saving}
+          value={values.dida_cli_path}
+          on:input={(event) => edit('dida_cli_path', event.currentTarget.value)}
+        />
+      </label>
+      <label class="number-row">
+        <span>用户名（指定给本人时使用）</span>
+        <input
+          aria-label="DIDA 用户名"
+          type="text"
+          disabled={saving}
+          value={values.dida_username}
+          on:input={(event) => edit('dida_username', event.currentTarget.value)}
+        />
+      </label>
+      <p class="settings-note">只调用本机 DIDA CLI，不读取或保存令牌。</p>
+      <div class="dida-actions">
+        <button type="button" disabled={saving || diagnosingDida} on:click={diagnoseDida}>
+          {diagnosingDida ? '正在诊断…' : '连接诊断'}
+        </button>
+        {#if didaDiagnostic}<span class:dida-failed={didaDiagnosticError}>{didaDiagnostic}</span>{/if}
+      </div>
+      {#if didaDiagnosticError}
+        <p class="dida-diagnostic-error">
+          <strong>{didaDiagnosticError.kind}</strong>
+          <span>{didaDiagnosticError.message}</span>
+        </p>
+      {/if}
+      <DidaIgnoredTasks />
+    </section>
 
     <section>
       <label class="switch-row">
@@ -292,6 +364,14 @@
   .state { color: #aaaeb5; }
   .settings-note { margin: 6px 0 0; font-size: 12px; color: #b9bbc2; }
   .warning { margin-bottom: 8px; color: #f3c272; }
+  .dida-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+  .dida-actions button { height: 22px; padding: 1px 8px; cursor: pointer; }
+  .dida-actions button:disabled { cursor: default; opacity: 0.55; }
+  .dida-actions span { font-size: 10px; color: #7bd88f; }
+  .dida-actions span.dida-failed { color: #ff8177; }
+  .dida-diagnostic-error { margin: 6px 0 0; padding: 6px; border-radius: 5px; color: #ffb2ab; background: rgba(207, 87, 77, 0.15); font-size: 10px; }
+  .dida-diagnostic-error strong { display: block; }
+  .dida-diagnostic-error span { display: block; word-break: break-word; }
   .errors { margin: 6px 0 0; padding-left: 18px; color: #ff8177; }
   .saved { margin: 6px 0 0; color: #7bd88f; font-weight: 600; }
 </style>

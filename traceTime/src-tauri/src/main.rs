@@ -2,6 +2,7 @@
 
 mod background;
 mod commands;
+mod dida;
 mod position;
 mod reminder;
 mod store;
@@ -114,6 +115,17 @@ fn main() {
             commands::set_widget_height,
             commands::delete_task,
             commands::delete_tasks,
+            commands::list_pending_tasks,
+            commands::create_pending_task,
+            commands::update_pending_task,
+            commands::delete_pending_task,
+            commands::start_pending_task,
+            commands::list_dida_candidates,
+            commands::import_dida_candidates,
+            commands::ignore_dida_tasks,
+            commands::list_dida_ignored_tasks,
+            commands::retry_dida_sync,
+            commands::delete_dida_ignored_task,
             commands::save_text_file_via_dialog,
         ])
         .build(tauri::generate_context!())

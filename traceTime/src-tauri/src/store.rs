@@ -3,8 +3,9 @@ use std::path::Path;
 
 pub(crate) const OVERDUE_UPGRADE_CUTOFF_KEY: &str = "reminder_overdue_upgrade_cutoff";
 
-// v9 is applied by Tracker in the startup recovery transaction, not before it.
-pub(crate) const RECOVERY_SCHEDULE_MIGRATION: i64 = 9;
+// The recovery-schedule marker is applied by Tracker in the startup recovery
+// transaction, after the v10 schema migration.
+pub(crate) const RECOVERY_SCHEDULE_MIGRATION: i64 = 11;
 
 const MIGRATIONS: &[&str] = &[
     // v1: 建表，与设计文档第 6 节一致。IF NOT EXISTS 允许恢复旧版本中断留下的部分建表。
@@ -64,6 +65,46 @@ const MIGRATIONS: &[&str] = &[
     "",
     // v8: repeat the data-only reset for databases that ran the earlier v7.
     "",
+    // v9: reserved by the recovery-schedule marker that Tracker records in the
+    // startup recovery transaction. It must stay a no-op here so real v9
+    // databases (marker present) are not skipped by the v10 upgrade.
+    "",
+    // v10: unified pending-timer queue, DIDA ignore list, and task link/sync
+    // columns. Events remain append-only; this migration only adds schema.
+    r#"
+    CREATE TABLE IF NOT EXISTS pending_tasks (
+      id              TEXT PRIMARY KEY,
+      title           TEXT NOT NULL,
+      note            TEXT,
+      est_seconds     INTEGER,
+      tag             TEXT,
+      target_date     TEXT,
+      source          TEXT NOT NULL CHECK (source IN ('manual','dida')),
+      dida_project_id TEXT,
+      dida_task_id    TEXT,
+      created_at      TEXT NOT NULL,
+      updated_at      TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_pending_tasks_dida
+      ON pending_tasks(dida_project_id, dida_task_id)
+      WHERE dida_project_id IS NOT NULL AND dida_task_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS dida_ignored_tasks (
+      project_id TEXT NOT NULL,
+      task_id    TEXT NOT NULL,
+      title      TEXT,
+      ignored_at TEXT NOT NULL,
+      PRIMARY KEY (project_id, task_id)
+    );
+    ALTER TABLE tasks ADD COLUMN pending_task_id TEXT;
+    ALTER TABLE tasks ADD COLUMN dida_project_id TEXT;
+    ALTER TABLE tasks ADD COLUMN dida_task_id TEXT;
+    ALTER TABLE tasks ADD COLUMN dida_sync_status TEXT;
+    ALTER TABLE tasks ADD COLUMN dida_synced_at TEXT;
+    ALTER TABLE tasks ADD COLUMN dida_sync_error TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_dida
+      ON tasks(dida_project_id, dida_task_id)
+      WHERE dida_project_id IS NOT NULL AND dida_task_id IS NOT NULL;
+    "#,
 ];
 
 pub fn try_lock_instance(path: &Path) -> std::io::Result<Option<std::fs::File>> {
@@ -172,7 +213,7 @@ mod tests {
             conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r
                 .get::<_, i64>(0))
                 .unwrap(),
-            8
+            10
         );
         assert_eq!(
             conn.query_row("SELECT name FROM tasks WHERE id='existing'", [], |r| r
@@ -233,7 +274,7 @@ mod tests {
             conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r
                 .get::<_, i64>(0))
                 .unwrap(),
-            8
+            10
         );
     }
 
@@ -257,7 +298,7 @@ mod tests {
             conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r
                 .get::<_, i64>(0))
                 .unwrap(),
-            8
+            10
         );
     }
 
@@ -362,7 +403,7 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'terminal task rewritten'); END;
              CREATE TRIGGER protect_legacy_fires BEFORE UPDATE ON reminder_fired
                  BEGIN SELECT RAISE(ABORT, 'legacy reminder rewritten'); END;
-             CREATE TRIGGER reject_backfill BEFORE INSERT ON schema_migrations WHEN NEW.version=9
+             CREATE TRIGGER reject_backfill BEFORE INSERT ON schema_migrations WHEN NEW.version=11
                  BEGIN SELECT RAISE(ABORT, 'backfill marker rejected'); END;",
         )
         .unwrap();
@@ -713,7 +754,7 @@ mod tests {
                 0
             ))
             .unwrap(),
-            8
+            10
         );
         conn.execute_batch(
             "CREATE TRIGGER reject_cutoff_rewrite BEFORE UPDATE OF overdue_upgrade_cutoff_net ON tasks
@@ -769,7 +810,7 @@ mod tests {
         conn.execute_batch("DROP TRIGGER reject_v8;").unwrap();
 
         migrate(&conn).unwrap();
-        assert_eq!(snapshot(), (8, 665, before.2, before.3));
+        assert_eq!(snapshot(), (10, 665, before.2, before.3));
         conn.execute_batch(
             "CREATE TRIGGER reject_v8_reapply BEFORE UPDATE OF overdue_upgrade_cutoff_net ON tasks
              BEGIN SELECT RAISE(ABORT, 'v8 reapplied'); END;",
@@ -830,6 +871,110 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn migration_v10_upgrades_v9_preserving_events_and_adding_queue_schema() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..8] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY);
+             INSERT INTO schema_migrations VALUES (1),(2),(3),(4),(5),(6),(7),(8),(9);
+             INSERT INTO tasks (id, name, est_seconds, status, created_at)
+                 VALUES ('old', 'old', 60, 'done', '2026-11-26T00:00:00Z');
+             INSERT INTO events (task_id, at, kind)
+                 VALUES ('old', '2026-11-26T00:00:00Z', 'created');",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        assert_eq!(
+            conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            10
+        );
+        for table in ["pending_tasks", "dida_ignored_tasks"] {
+            assert_eq!(
+                conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap(),
+                1,
+                "table {table} missing"
+            );
+        }
+        for column in [
+            "pending_task_id",
+            "dida_project_id",
+            "dida_task_id",
+            "dida_sync_status",
+            "dida_synced_at",
+            "dida_sync_error",
+        ] {
+            conn.query_row(
+                &format!("SELECT {column} FROM tasks WHERE id='old'"),
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap();
+        }
+        // Append-only trajectory data survives the upgrade unchanged.
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM events WHERE task_id='old'", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+
+        conn.execute(
+            "INSERT INTO pending_tasks (id, title, source, created_at, updated_at, dida_project_id, dida_task_id)
+             VALUES ('q1', 'A', 'dida', '2026-11-26T00:00:00Z', '2026-11-26T00:00:00Z', 'p1', 't1')",
+            [],
+        )
+        .unwrap();
+        assert!(conn
+            .execute(
+                "INSERT INTO pending_tasks (id, title, source, created_at, updated_at, dida_project_id, dida_task_id)
+                 VALUES ('q2', 'B', 'dida', '2026-11-26T00:00:00Z', '2026-11-26T00:00:00Z', 'p1', 't1')",
+                [],
+            )
+            .is_err());
+        conn.execute(
+            "UPDATE tasks SET dida_project_id='p1', dida_task_id='t1' WHERE id='old'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (id, name, est_seconds, status, created_at, dida_project_id, dida_task_id)
+             VALUES ('other', 'other', 60, 'done', '2026-11-26T00:00:00Z', 'p2', 't9')",
+            [],
+        )
+        .unwrap();
+        assert!(conn
+            .execute(
+                "INSERT INTO tasks (id, name, est_seconds, status, created_at, dida_project_id, dida_task_id)
+                 VALUES ('clash', 'clash', 60, 'done', '2026-11-26T00:00:00Z', 'p1', 't1')",
+                [],
+            )
+            .is_err());
+        // Existing tasks without DIDA links stay mutually independent.
+        conn.execute(
+            "INSERT INTO tasks (id, name, est_seconds, status, created_at)
+             VALUES ('manual', 'manual', 60, 'done', '2026-11-26T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tasks (id, name, est_seconds, status, created_at)
+             VALUES ('manual2', 'manual2', 60, 'done', '2026-11-26T00:00:00Z')",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]

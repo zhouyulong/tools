@@ -1,6 +1,9 @@
+use crate::dida::{DidaCandidateDto, DidaError, DidaIgnoredTaskDto};
 use crate::position::PositionWriter;
 use crate::reminder::{ReminderCheckDto, ReminderLevel};
-use crate::tracker::{TaskDetailDto, TaskDto, TaskPresetsDto, Tracker};
+use crate::tracker::{
+    PendingTaskDto, PendingTaskInput, TaskDetailDto, TaskDto, TaskPresetsDto, Tracker,
+};
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
@@ -34,8 +37,27 @@ pub fn resume(state: State<'_, Tracker>, expected_task_id: String) -> R<TaskDto>
 }
 
 #[tauri::command]
-pub fn finish_task(state: State<'_, Tracker>, expected_task_id: String) -> R<TaskDto> {
-    state.finish(&expected_task_id)
+pub fn finish_task(
+    app: tauri::AppHandle,
+    state: State<'_, Tracker>,
+    expected_task_id: String,
+) -> R<TaskDto> {
+    // Local completion commits synchronously; DIDA write-back happens in the
+    // background and must never fail or block the local finish.
+    let task = state.finish(&expected_task_id)?;
+    let task_id = task.id.clone();
+    tauri::async_runtime::spawn(async move {
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let tracker = app.state::<Tracker>();
+            tracker.dida_writeback_if_enabled(&task_id)
+        })
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
+        if let Err(error) = result {
+            eprintln!("dida write-back failed: {error}");
+        }
+    });
+    Ok(task)
 }
 
 #[tauri::command]
@@ -223,8 +245,8 @@ pub async fn open_history(app: tauri::AppHandle) -> R<()> {
         "history",
         WebviewUrl::App("index.html#history".into()),
     )
-    .title("traceTime 历史")
-    .inner_size(480.0, 520.0)
+    .title("traceTime 任务")
+    .inner_size(720.0, 680.0)
     .resizable(true)
     .always_on_top(true)
     .build()
@@ -291,6 +313,83 @@ pub fn set_widget_height(app: tauri::AppHandle, height: f64) -> R<()> {
     window
         .set_size(tauri::LogicalSize::new(260.0, height.clamp(140.0, 240.0)))
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_pending_tasks(state: State<'_, Tracker>) -> R<Vec<PendingTaskDto>> {
+    state.list_pending_tasks()
+}
+
+#[tauri::command]
+pub fn create_pending_task(
+    state: State<'_, Tracker>,
+    input: PendingTaskInput,
+) -> R<PendingTaskDto> {
+    state.create_pending_task(&input)
+}
+
+#[tauri::command]
+pub fn update_pending_task(
+    state: State<'_, Tracker>,
+    id: String,
+    input: PendingTaskInput,
+) -> R<PendingTaskDto> {
+    state.update_pending_task(&id, &input)
+}
+
+#[tauri::command]
+pub fn delete_pending_task(state: State<'_, Tracker>, id: String) -> R<()> {
+    state.delete_pending_task(&id)
+}
+
+#[tauri::command]
+pub fn start_pending_task(state: State<'_, Tracker>, id: String) -> R<TaskDto> {
+    state.start_pending_task(&id)
+}
+
+#[tauri::command]
+pub fn list_dida_candidates(
+    state: State<'_, Tracker>,
+    username: Option<String>,
+    due_from: Option<String>,
+    due_to: Option<String>,
+) -> Result<Vec<DidaCandidateDto>, DidaError> {
+    state.list_dida_candidates(username.as_deref(), due_from.as_deref(), due_to.as_deref())
+}
+
+#[tauri::command]
+pub fn import_dida_candidates(
+    state: State<'_, Tracker>,
+    candidates: Vec<DidaCandidateDto>,
+) -> R<Vec<PendingTaskDto>> {
+    state.import_dida_candidates(&candidates)
+}
+
+#[tauri::command]
+pub fn ignore_dida_tasks(
+    state: State<'_, Tracker>,
+    candidates: Vec<DidaCandidateDto>,
+) -> R<Vec<DidaIgnoredTaskDto>> {
+    state.ignore_dida_tasks(&candidates)
+}
+
+#[tauri::command]
+pub fn list_dida_ignored_tasks(state: State<'_, Tracker>) -> R<Vec<DidaIgnoredTaskDto>> {
+    state.list_dida_ignored_tasks()
+}
+
+#[tauri::command]
+pub fn retry_dida_sync(state: State<'_, Tracker>, task_id: String) -> R<()> {
+    state.retry_dida_sync(&task_id)
+}
+
+#[tauri::command]
+pub fn delete_dida_ignored_task(
+    state: State<'_, Tracker>,
+    project_id: String,
+    task_id: String,
+) -> R<()> {
+    state.delete_dida_ignored_task(&project_id, &task_id)
 }
 
 #[cfg(test)]

@@ -1,15 +1,17 @@
 <script lang="ts">
-  import HistoryView from './components/HistoryView.svelte'
+  import TaskView from './components/TaskView.svelte'
+  import { isTaskPageHash, taskPageTabFromHash } from './lib/routes'
   import SettingsView from './components/SettingsView.svelte'
   import WidgetView from './components/WidgetView.svelte'
 
-  const isHistory = location.hash === '#history'
+  const isTaskPage = isTaskPageHash(location.hash)
+  const taskInitialTab = taskPageTabFromHash(location.hash)
   const isSettings = location.hash === '#settings'
 </script>
 
 <div class="app-shell">
-  {#if isHistory}
-    <HistoryView />
+  {#if isTaskPage}
+    <TaskView initialTab={taskInitialTab} />
   {:else if isSettings}
     <SettingsView />
   {:else}

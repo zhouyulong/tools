@@ -1,3 +1,7 @@
+use crate::dida::{
+    DEFAULT_DIDA_CLI_PATH, DIDA_CLI_PATH_KEY, DIDA_SYNC_ENABLED_KEY, DIDA_USERNAME_KEY,
+    DidaCandidateDto, DidaError, DidaIgnoredTaskDto,
+};
 use crate::reminder::{
     DueReminder, OVERDUE_INTERVAL_KEY, ReminderCheckDto, ReminderConfig, ReminderConfigDto,
     ReminderLevel, due_reminders, load_overdue_interval, parse_overdue_interval,
@@ -20,7 +24,8 @@ pub const IDLE_FADE_OPACITY_KEY: &str = "idle_fade_opacity";
 pub const DEFAULT_BACKGROUND_OPACITY: u8 = 78;
 const WIDGET_POSITION_X_KEY: &str = "widget_position_x";
 const WIDGET_POSITION_Y_KEY: &str = "widget_position_y";
-const TASK_COLUMNS: &str = "id, name, est_seconds, status, tag, COALESCE(net_seconds, 0) AS net_seconds, created_at, finished_at, reminder_muted";
+const TASK_COLUMNS: &str = "id, name, est_seconds, status, tag, COALESCE(net_seconds, 0) AS net_seconds, created_at, finished_at, reminder_muted, pending_task_id, dida_project_id, dida_task_id, dida_sync_status, dida_synced_at, dida_sync_error";
+const DEFAULT_PENDING_EST_SECONDS: i64 = 1500;
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +46,41 @@ pub struct TaskDto {
     pub finished_at: Option<String>,
     pub paused_since: Option<String>,
     pub reminder_muted: bool,
+    pub pending_task_id: Option<String>,
+    pub dida_project_id: Option<String>,
+    pub dida_task_id: Option<String>,
+    pub dida_sync_status: Option<String>,
+    pub dida_synced_at: Option<String>,
+    pub dida_sync_error: Option<String>,
+}
+
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingTaskDto {
+    pub id: String,
+    pub title: String,
+    pub note: Option<String>,
+    pub est_seconds: Option<i64>,
+    pub tag: Option<String>,
+    pub target_date: Option<String>,
+    pub source: String,
+    pub dida_project_id: Option<String>,
+    pub dida_task_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, serde::Deserialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingTaskInput {
+    pub title: String,
+    pub note: Option<String>,
+    pub est_seconds: Option<i64>,
+    pub tag: Option<String>,
+    pub target_date: Option<String>,
+    pub source: Option<String>,
+    pub dida_project_id: Option<String>,
+    pub dida_task_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Clone)]
@@ -171,6 +211,7 @@ pub fn effective_background_mode(
 
 pub struct Tracker {
     pub(crate) conn: Mutex<Connection>,
+    dida_runner: crate::dida::SharedRunner,
 }
 
 fn now() -> String {
@@ -189,13 +230,128 @@ fn row_to_task(r: &rusqlite::Row) -> rusqlite::Result<TaskDto> {
         finished_at: r.get("finished_at")?,
         paused_since: None,
         reminder_muted: r.get::<_, i64>("reminder_muted")? != 0,
+        pending_task_id: r.get("pending_task_id")?,
+        dida_project_id: r.get("dida_project_id")?,
+        dida_task_id: r.get("dida_task_id")?,
+        dida_sync_status: r.get("dida_sync_status")?,
+        dida_synced_at: r.get("dida_synced_at")?,
+        dida_sync_error: r.get("dida_sync_error")?,
+    })
+}
+
+struct ValidatedPending {
+    title: String,
+    note: Option<String>,
+    est_seconds: Option<i64>,
+    tag: Option<String>,
+    target_date: Option<String>,
+    source: String,
+    dida_project_id: Option<String>,
+    dida_task_id: Option<String>,
+}
+
+fn validate_pending_input(input: &PendingTaskInput) -> Result<ValidatedPending, String> {
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err("任务标题不能为空".into());
+    }
+    if title.chars().count() > 200 {
+        return Err("任务标题最多 200 个字符".into());
+    }
+    let trimmed = |value: &Option<String>,
+                   max: usize,
+                   label: &str|
+     -> Result<Option<String>, String> {
+        match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            None => Ok(None),
+            Some(value) if value.chars().count() > max => Err(format!("{label}最多 {max} 个字符")),
+            Some(value) => Ok(Some(value.to_string())),
+        }
+    };
+    let note = trimmed(&input.note, 2000, "备注")?;
+    let tag = trimmed(&input.tag, 50, "标签")?;
+    let target_date = match input.target_date.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(value) => {
+            chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .map_err(|_| "目标日期格式必须是 YYYY-MM-DD".to_string())?;
+            Some(value.to_string())
+        }
+    };
+    if let Some(est) = input.est_seconds
+        && !(1..=86_400).contains(&est)
+    {
+        return Err("预计时长必须是 1–86400 秒".into());
+    }
+    let source = input.source.as_deref().unwrap_or("manual");
+    if source != "manual" && source != "dida" {
+        return Err("任务来源必须是 manual 或 dida".into());
+    }
+    let (dida_project_id, dida_task_id) = match source {
+        "manual" => {
+            if input.dida_project_id.is_some() || input.dida_task_id.is_some() {
+                return Err("手动任务不能携带滴答 ID".into());
+            }
+            (None, None)
+        }
+        _ => (
+            input
+                .dida_project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
+            input
+                .dida_task_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
+        ),
+    };
+    if source == "dida" && (dida_project_id.is_none() || dida_task_id.is_none()) {
+        return Err("滴答任务必须提供项目 ID 和任务 ID".into());
+    }
+    Ok(ValidatedPending {
+        title: title.to_string(),
+        note,
+        est_seconds: input.est_seconds,
+        tag,
+        target_date,
+        source: source.to_string(),
+        dida_project_id,
+        dida_task_id,
+    })
+}
+
+fn row_to_pending(r: &rusqlite::Row) -> rusqlite::Result<PendingTaskDto> {
+    Ok(PendingTaskDto {
+        id: r.get("id")?,
+        title: r.get("title")?,
+        note: r.get("note")?,
+        est_seconds: r.get("est_seconds")?,
+        tag: r.get("tag")?,
+        target_date: r.get("target_date")?,
+        source: r.get("source")?,
+        dida_project_id: r.get("dida_project_id")?,
+        dida_task_id: r.get("dida_task_id")?,
+        created_at: r.get("created_at")?,
+        updated_at: r.get("updated_at")?,
     })
 }
 
 impl Tracker {
     pub fn new(conn: Connection) -> Tracker {
+        Self::with_dida_runner(
+            conn,
+            std::sync::Arc::new(crate::dida::SystemDidaRunner::default()),
+        )
+    }
+
+    pub fn with_dida_runner(conn: Connection, runner: crate::dida::SharedRunner) -> Tracker {
         Tracker {
             conn: Mutex::new(conn),
+            dida_runner: runner,
         }
     }
 
@@ -271,20 +427,22 @@ impl Tracker {
         }
     }
 
-    fn running_start(conn: &Connection, task: &TaskDto) -> Result<DateTime<FixedOffset>, String> {
-        let at = Self::latest_start_at(conn, &task.id)?
-            .ok_or_else(|| "running task has no start event".to_string())?;
-        Self::parse_timestamp(&at)
+    fn net_seconds(conn: &Connection, task: &TaskDto) -> Result<i64, String> {
+        Self::net_seconds_by_id(conn, &task.id, &task.status)
     }
 
-    fn net_seconds(conn: &Connection, task: &TaskDto) -> Result<i64, String> {
-        let closed = Self::closed_work_duration(conn, &task.id)?;
-        if task.status != "running" {
-            return Ok(closed.num_seconds());
+    /// Net seconds without reading optional task columns, so migration-time
+    /// helpers stay valid on pre-v10 schemas.
+    fn net_seconds_by_id(conn: &Connection, task_id: &str, status: &str) -> Result<i64, String> {
+        let closed = Self::closed_work_duration(conn, task_id)?.num_seconds();
+        if status != "running" {
+            return Ok(closed);
         }
-        let live = Self::elapsed(Self::running_start(conn, task)?, Utc::now().fixed_offset());
+        let start = Self::latest_start_at(conn, task_id)?
+            .ok_or_else(|| "running task has no start event".to_string())?;
+        let live = Self::elapsed(Self::parse_timestamp(&start)?, Utc::now().fixed_offset());
         // The live segment participates in the same sum, without per-segment rounding.
-        Ok((closed + live).num_seconds())
+        Ok(closed + live.num_seconds())
     }
 
     fn gross_seconds(conn: &Connection, task_id: &str, ended_at: &str) -> Result<i64, String> {
@@ -627,12 +785,24 @@ impl Tracker {
     }
 
     pub(crate) fn reset_overdue_schedule_on_upgrade(conn: &Connection) -> Result<(), String> {
-        for task in Self::active_tasks(conn)? {
+        // Runs between v6 and v8 migrations, before the v10 columns exist, so
+        // it must not use TASK_COLUMNS.
+        let mut stmt = conn
+            .prepare("SELECT id, status FROM tasks WHERE status IN ('running', 'paused')")
+            .map_err(|e| e.to_string())?;
+        let tasks = stmt
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        for (task_id, status) in tasks {
             // Wall-clock rollback makes historical firing times ambiguous. Start
             // a fresh schedule at the net time the task uses now. Interval edits
             // from the old schedule must not constrain the reset schedule.
-            let net = Self::net_seconds(conn, &task)?;
-            Self::reset_overdue_schedule(conn, &task.id, net)?;
+            let net = Self::net_seconds_by_id(conn, &task_id, &status)?;
+            Self::reset_overdue_schedule(conn, &task_id, net)?;
         }
         Ok(())
     }
@@ -1205,11 +1375,692 @@ impl Tracker {
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())
     }
+
+    // ------------------------------------------------------------------
+    // Pending queue
+    // ------------------------------------------------------------------
+
+    pub fn list_pending_tasks(&self) -> Result<Vec<PendingTaskDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, note, est_seconds, tag, target_date, source,
+                        dida_project_id, dida_task_id, created_at, updated_at
+                 FROM pending_tasks ORDER BY created_at, id",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], row_to_pending)
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    fn dida_link_exists(
+        conn: &Connection,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<bool, String> {
+        conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM tasks
+                WHERE dida_project_id=?1 AND dida_task_id=?2
+            )",
+            rusqlite::params![project_id, task_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn pending_dida_exists(
+        conn: &Connection,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<bool, String> {
+        conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM pending_tasks
+                WHERE dida_project_id=?1 AND dida_task_id=?2
+            )",
+            rusqlite::params![project_id, task_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn dida_ignored_exists(
+        conn: &Connection,
+        project_id: &str,
+        task_id: &str,
+    ) -> Result<bool, String> {
+        conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM dida_ignored_tasks WHERE project_id=?1 AND task_id=?2
+            )",
+            rusqlite::params![project_id, task_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    /// Creates a queue row. DIDA-sourced rows are deduped by project+task
+    /// against the queue itself, imported (linked) tasks, and the ignore list.
+    pub fn create_pending_task(&self, input: &PendingTaskInput) -> Result<PendingTaskDto, String> {
+        let value = validate_pending_input(input)?;
+        let mut conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        if let (Some(project_id), Some(task_id)) = (
+            value.dida_project_id.as_deref(),
+            value.dida_task_id.as_deref(),
+        ) && (Self::pending_dida_exists(&tx, project_id, task_id)?
+            || Self::dida_link_exists(&tx, project_id, task_id)?
+            || Self::dida_ignored_exists(&tx, project_id, task_id)?)
+        {
+            return Err("该滴答任务已存在或已被忽略".into());
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let ts = now();
+        tx.execute(
+            "INSERT INTO pending_tasks
+                (id, title, note, est_seconds, tag, target_date, source,
+                 dida_project_id, dida_task_id, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
+            rusqlite::params![
+                id,
+                value.title,
+                value.note,
+                value.est_seconds,
+                value.tag,
+                value.target_date,
+                value.source,
+                value.dida_project_id,
+                value.dida_task_id,
+                ts,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        let pending = tx
+            .query_row(
+                "SELECT id, title, note, est_seconds, tag, target_date, source,
+                        dida_project_id, dida_task_id, created_at, updated_at
+                 FROM pending_tasks WHERE id=?1",
+                [&id],
+                row_to_pending,
+            )
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(pending)
+    }
+
+    pub fn update_pending_task(
+        &self,
+        id: &str,
+        input: &PendingTaskInput,
+    ) -> Result<PendingTaskDto, String> {
+        let value = validate_pending_input(input)?;
+        let mut conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pending_tasks WHERE id=?1)",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !exists {
+            return Err("待计时任务不存在".into());
+        }
+        if let (Some(project_id), Some(task_id)) = (
+            value.dida_project_id.as_deref(),
+            value.dida_task_id.as_deref(),
+        ) {
+            let clash: bool = tx
+                .query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM pending_tasks
+                        WHERE dida_project_id=?1 AND dida_task_id=?2 AND id<>?3
+                    ) OR EXISTS(
+                        SELECT 1 FROM tasks
+                        WHERE dida_project_id=?1 AND dida_task_id=?2
+                    )",
+                    rusqlite::params![project_id, task_id, id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
+            if clash {
+                return Err("该滴答任务已存在或已被导入".into());
+            }
+        }
+        tx.execute(
+            "UPDATE pending_tasks SET title=?2, note=?3, est_seconds=?4, tag=?5,
+                    target_date=?6, source=?7, dida_project_id=?8, dida_task_id=?9,
+                    updated_at=?10
+             WHERE id=?1",
+            rusqlite::params![
+                id,
+                value.title,
+                value.note,
+                value.est_seconds,
+                value.tag,
+                value.target_date,
+                value.source,
+                value.dida_project_id,
+                value.dida_task_id,
+                now(),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        let pending = tx
+            .query_row(
+                "SELECT id, title, note, est_seconds, tag, target_date, source,
+                        dida_project_id, dida_task_id, created_at, updated_at
+                 FROM pending_tasks WHERE id=?1",
+                [id],
+                row_to_pending,
+            )
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(pending)
+    }
+
+    pub fn delete_pending_task(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        let deleted = conn
+            .execute("DELETE FROM pending_tasks WHERE id=?1", [id])
+            .map_err(|e| e.to_string())?;
+        if deleted == 0 {
+            return Err("待计时任务不存在".into());
+        }
+        Ok(())
+    }
+
+    /// Starts a queue item as a real task. If any running/paused task exists,
+    /// nothing is written; otherwise the row is converted transactionally.
+    pub fn start_pending_task(&self, id: &str) -> Result<TaskDto, String> {
+        let mut conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let pending = tx
+            .query_row(
+                "SELECT id, title, note, est_seconds, tag, target_date, source,
+                        dida_project_id, dida_task_id, created_at, updated_at
+                 FROM pending_tasks WHERE id=?1",
+                [id],
+                row_to_pending,
+            )
+            .map_err(|e| match e {
+                SqlError::QueryReturnedNoRows => "待计时任务不存在".to_string(),
+                other => other.to_string(),
+            })?;
+        if Self::active_task(&tx)?.is_some() {
+            return Err("已有进行中或暂停的任务，请先完成或切换".into());
+        }
+        if let (Some(project_id), Some(task_id)) = (
+            pending.dida_project_id.as_deref(),
+            pending.dida_task_id.as_deref(),
+        ) && Self::dida_link_exists(&tx, project_id, task_id)?
+        {
+            return Err("该滴答任务已经存在，不能重复开始".into());
+        }
+        let est = pending.est_seconds.unwrap_or(DEFAULT_PENDING_EST_SECONDS);
+        let task_id = uuid::Uuid::new_v4().to_string();
+        let ts = now();
+        tx.execute(
+            "INSERT INTO tasks (id, name, est_seconds, status, created_at, tag,
+                                pending_task_id, dida_project_id, dida_task_id)
+             VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                task_id,
+                pending.title,
+                est,
+                ts,
+                pending.tag,
+                pending.id,
+                pending.dida_project_id,
+                pending.dida_task_id,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Self::add_event(&tx, &task_id, "created", None)?;
+        Self::add_event(&tx, &task_id, "started", None)?;
+        tx.execute("DELETE FROM pending_tasks WHERE id=?1", [id])
+            .map_err(|e| e.to_string())?;
+        let task =
+            Self::get_task(&tx, &task_id)?.ok_or_else(|| "started task not found".to_string())?;
+        let task = Self::with_live_net(&tx, task)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(task)
+    }
+
+    // ------------------------------------------------------------------
+    // DIDA sync
+    // ------------------------------------------------------------------
+
+    pub(crate) fn dida_cli_path(&self) -> Result<String, String> {
+        Ok(self
+            .get_setting(DIDA_CLI_PATH_KEY)?
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_DIDA_CLI_PATH.to_string()))
+    }
+
+    /// Runs the CLI search, filters unfinished tasks by configured username or
+    /// project member `self=true`, and dedupes against the ignore list, the
+    /// queue, and already linked tasks.
+    pub fn list_dida_candidates(
+        &self,
+        username_override: Option<&str>,
+        due_from: Option<&str>,
+        due_to: Option<&str>,
+    ) -> Result<Vec<DidaCandidateDto>, DidaError> {
+        let cli_path = self
+            .dida_cli_path()
+            .map_err(|error| DidaError::Network { message: error })?;
+        let username = match username_override.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(value) => Some(value.to_string()),
+            None => self
+                .get_setting(DIDA_USERNAME_KEY)
+                .map_err(|error| DidaError::Network { message: error })?
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+        };
+        let args = crate::dida::search_command_args(due_from, due_to)?;
+        let raw = self.dida_runner.run(&cli_path, &args)?;
+        let raw_candidates = crate::dida::parse_search_output(&raw)?;
+        let conn = self.conn.lock().map_err(|_| DidaError::Network {
+            message: "database lock poisoned".into(),
+        })?;
+        let mut candidates = Vec::new();
+        for raw_candidate in raw_candidates {
+            let Some((assignee, owner_known)) =
+                crate::dida::owner_state(&raw_candidate, username.as_deref())
+            else {
+                continue;
+            };
+            let candidate = DidaCandidateDto {
+                project_id: raw_candidate.project_id,
+                task_id: raw_candidate.task_id,
+                title: raw_candidate.title,
+                note: raw_candidate.note,
+                due_date: raw_candidate.due_date,
+                assignee,
+                owner_known,
+            };
+            let network = |error: String| DidaError::Network { message: error };
+            let deduped =
+                Self::dida_ignored_exists(&conn, &candidate.project_id, &candidate.task_id)
+                    .map_err(network)?
+                    || Self::pending_dida_exists(&conn, &candidate.project_id, &candidate.task_id)
+                        .map_err(network)?
+                    || Self::dida_link_exists(&conn, &candidate.project_id, &candidate.task_id)
+                        .map_err(network)?;
+            if !deduped {
+                candidates.push(candidate);
+            }
+        }
+        Ok(candidates)
+    }
+
+    pub fn import_dida_candidates(
+        &self,
+        candidates: &[DidaCandidateDto],
+    ) -> Result<Vec<PendingTaskDto>, String> {
+        let mut conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut imported = Vec::new();
+        for candidate in candidates {
+            if candidate.project_id.trim().is_empty() || candidate.task_id.trim().is_empty() {
+                return Err("滴答候选缺少项目 ID 或任务 ID".into());
+            }
+            if Self::dida_ignored_exists(&tx, &candidate.project_id, &candidate.task_id)?
+                || Self::pending_dida_exists(&tx, &candidate.project_id, &candidate.task_id)?
+                || Self::dida_link_exists(&tx, &candidate.project_id, &candidate.task_id)?
+            {
+                continue;
+            }
+            let input = PendingTaskInput {
+                title: candidate.title.clone(),
+                note: candidate.note.clone(),
+                est_seconds: None,
+                tag: None,
+                target_date: candidate.due_date.clone(),
+                source: Some("dida".to_string()),
+                dida_project_id: Some(candidate.project_id.clone()),
+                dida_task_id: Some(candidate.task_id.clone()),
+            };
+            let value = validate_pending_input(&input)?;
+            let id = uuid::Uuid::new_v4().to_string();
+            let ts = now();
+            tx.execute(
+                "INSERT INTO pending_tasks
+                    (id, title, note, est_seconds, tag, target_date, source,
+                     dida_project_id, dida_task_id, created_at, updated_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)",
+                rusqlite::params![
+                    id,
+                    value.title,
+                    value.note,
+                    value.est_seconds,
+                    value.tag,
+                    value.target_date,
+                    value.source,
+                    value.dida_project_id,
+                    value.dida_task_id,
+                    ts,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let pending = tx
+                .query_row(
+                    "SELECT id, title, note, est_seconds, tag, target_date, source,
+                            dida_project_id, dida_task_id, created_at, updated_at
+                     FROM pending_tasks WHERE id=?1",
+                    [&id],
+                    row_to_pending,
+                )
+                .map_err(|e| e.to_string())?;
+            imported.push(pending);
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(imported)
+    }
+
+    pub fn ignore_dida_tasks(
+        &self,
+        candidates: &[DidaCandidateDto],
+    ) -> Result<Vec<DidaIgnoredTaskDto>, String> {
+        let mut conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let ts = now();
+        for candidate in candidates {
+            if candidate.project_id.trim().is_empty() || candidate.task_id.trim().is_empty() {
+                return Err("滴答候选缺少项目 ID 或任务 ID".into());
+            }
+            tx.execute(
+                "INSERT INTO dida_ignored_tasks (project_id, task_id, title, ignored_at)
+                 VALUES (?1,?2,?3,?4)
+                 ON CONFLICT(project_id, task_id) DO UPDATE SET
+                     title=COALESCE(excluded.title, dida_ignored_tasks.title)",
+                rusqlite::params![
+                    candidate.project_id.trim(),
+                    candidate.task_id.trim(),
+                    candidate.title,
+                    ts,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let mut ignored = Self::dida_ignored_from_conn(&tx)?;
+        ignored.sort_by(|a, b| (&a.project_id, &a.task_id).cmp(&(&b.project_id, &b.task_id)));
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(ignored)
+    }
+
+    pub fn list_dida_ignored_tasks(&self) -> Result<Vec<DidaIgnoredTaskDto>, String> {
+        let conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        Self::dida_ignored_from_conn(&conn)
+    }
+
+    /// Removes an ignore-list row so the DIDA task can reappear as a candidate.
+    pub fn delete_dida_ignored_task(&self, project_id: &str, task_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM dida_ignored_tasks WHERE project_id=?1 AND task_id=?2",
+                rusqlite::params![project_id, task_id],
+            )
+            .map_err(|e| e.to_string())?;
+        if deleted == 0 {
+            return Err("忽略记录不存在".into());
+        }
+        Ok(())
+    }
+
+    fn dida_ignored_from_conn(conn: &Connection) -> Result<Vec<DidaIgnoredTaskDto>, String> {
+        let mut stmt = conn
+            .prepare("SELECT project_id, task_id, title, ignored_at FROM dida_ignored_tasks")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(DidaIgnoredTaskDto {
+                    project_id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    title: r.get(2)?,
+                    ignored_at: r.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())
+    }
+
+    fn dida_sync_enabled(&self) -> Result<bool, String> {
+        Ok(matches!(
+            self.get_setting(DIDA_SYNC_ENABLED_KEY)?.as_deref(),
+            Some("true") | Some("1")
+        ))
+    }
+
+    /// Fire-and-forget entry point used after a local finish commits.
+    /// Disabled sync or unlinked tasks are intentionally silent no-ops.
+    pub fn dida_writeback_if_enabled(&self, task_id: &str) -> Result<(), String> {
+        if !self.dida_sync_enabled()? {
+            return Ok(());
+        }
+        let linked = {
+            let conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+            conn.query_row(
+                "SELECT dida_project_id IS NOT NULL AND dida_task_id IS NOT NULL
+                 FROM tasks WHERE id=?1",
+                [task_id],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?
+        };
+        if !linked {
+            return Ok(());
+        }
+        self.run_dida_writeback(task_id).map_err(|e| e.to_string())
+    }
+
+    /// Explicit retry for a linked finished task, regardless of the enabled flag.
+    pub fn retry_dida_sync(&self, task_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "lock poisoned")?;
+        let (linked, done): (bool, bool) = conn
+            .query_row(
+                "SELECT dida_project_id IS NOT NULL AND dida_task_id IS NOT NULL,
+                        status = 'done'
+                 FROM tasks WHERE id=?1",
+                [task_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|e| match e {
+                SqlError::QueryReturnedNoRows => "task not found".to_string(),
+                other => other.to_string(),
+            })?;
+        drop(conn);
+        if !linked {
+            return Err("任务未关联滴答，无法回写".into());
+        }
+        if !done {
+            return Err("只有已完成的任务才能回写滴答".into());
+        }
+        self.run_dida_writeback(task_id).map_err(|e| e.to_string())
+    }
+
+    fn set_dida_sync_state(
+        conn: &Connection,
+        task_id: &str,
+        status: &str,
+        error: Option<&str>,
+    ) -> Result<(), String> {
+        conn.execute(
+            "UPDATE tasks SET dida_sync_status=?2, dida_sync_error=?3 WHERE id=?1",
+            rusqlite::params![task_id, status, error],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
+    fn run_dida_writeback(&self, task_id: &str) -> Result<(), DidaError> {
+        struct Snapshot {
+            started_at: String,
+            finished_at: String,
+            net_seconds: i64,
+            gross_seconds: i64,
+            est_seconds: i64,
+            pause_count: i64,
+            project_id: String,
+            dida_task_id: String,
+            previous_status: Option<String>,
+        }
+        let snapshot = {
+            let conn = self.conn.lock().map_err(|_| DidaError::Network {
+                message: "database lock poisoned".into(),
+            })?;
+            let (project_id, dida_task_id, finished_at, net, gross, est, previous_status): (
+                String,
+                String,
+                String,
+                i64,
+                i64,
+                i64,
+                Option<String>,
+            ) = conn
+                .query_row(
+                    "SELECT dida_project_id, dida_task_id, finished_at,
+                            COALESCE(net_seconds,0), COALESCE(gross_seconds,0), est_seconds,
+                            dida_sync_status
+                     FROM tasks WHERE id=?1",
+                    [task_id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    },
+                )
+                .map_err(|e| DidaError::Network {
+                    message: e.to_string(),
+                })?;
+            let started_at: String = conn
+                .query_row(
+                    "SELECT at FROM events WHERE task_id=?1 AND kind='started' ORDER BY id ASC LIMIT 1",
+                    [task_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| DidaError::Network {
+                    message: e.to_string(),
+                })?;
+            let pause_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM events WHERE task_id=?1 AND kind='paused'",
+                    [task_id],
+                    |r| r.get(0),
+                )
+                .map_err(|e| DidaError::Network {
+                    message: e.to_string(),
+                })?;
+            Snapshot {
+                started_at,
+                finished_at,
+                net_seconds: net,
+                gross_seconds: gross,
+                est_seconds: est,
+                pause_count,
+                project_id,
+                dida_task_id,
+                previous_status,
+            }
+        };
+
+        // Pending state is recorded before the remote calls; no event is
+        // appended for the transient status.
+        {
+            let conn = self.conn.lock().map_err(|_| DidaError::Network {
+                message: "database lock poisoned".into(),
+            })?;
+            Self::set_dida_sync_state(&conn, task_id, "pending", None)
+                .map_err(|e| DidaError::Network { message: e })?;
+        }
+
+        let cli_path = self
+            .dida_cli_path()
+            .map_err(|error| DidaError::Network { message: error })?;
+        let summary = crate::dida::completion_summary(&crate::dida::CompletionSummary {
+            id: task_id,
+            started_at: &snapshot.started_at,
+            finished_at: &snapshot.finished_at,
+            net_seconds: snapshot.net_seconds,
+            gross_seconds: snapshot.gross_seconds,
+            est_seconds: snapshot.est_seconds,
+            pause_count: snapshot.pause_count,
+        });
+        let result = (|| -> Result<(), DidaError> {
+            let raw = self.dida_runner.run(
+                &cli_path,
+                &crate::dida::show_command_args(&snapshot.project_id, &snapshot.dida_task_id),
+            )?;
+            let content = crate::dida::parse_task_content(&raw)?;
+            let content = crate::dida::content_with_summary(&content, &summary, task_id);
+            self.dida_runner.run(
+                &cli_path,
+                &crate::dida::update_command_args(
+                    &snapshot.project_id,
+                    &snapshot.dida_task_id,
+                    &content,
+                ),
+            )?;
+            Ok(())
+        })();
+
+        let conn = self.conn.lock().map_err(|_| DidaError::Network {
+            message: "database lock poisoned".into(),
+        })?;
+        match result {
+            Ok(()) => {
+                Self::set_dida_sync_state(&conn, task_id, "success", None)
+                    .map_err(|e| DidaError::Network { message: e })?;
+                conn.execute(
+                    "UPDATE tasks SET dida_synced_at=?2 WHERE id=?1",
+                    rusqlite::params![task_id, now()],
+                )
+                .map_err(|e| DidaError::Network {
+                    message: e.to_string(),
+                })?;
+                if snapshot.previous_status.as_deref() != Some("success") {
+                    Self::add_event(
+                        &conn,
+                        task_id,
+                        "dida_sync_succeeded",
+                        Some(r#"{"task":"dida"}"#),
+                    )
+                    .map_err(|e| DidaError::Network { message: e })?;
+                }
+                Ok(())
+            }
+            Err(error) => {
+                let message = error.to_string();
+                Self::set_dida_sync_state(&conn, task_id, "failed", Some(&message))
+                    .map_err(|e| DidaError::Network { message: e })?;
+                if snapshot.previous_status.as_deref() != Some("failed") {
+                    let detail = serde_json::json!({ "error": message }).to_string();
+                    Self::add_event(&conn, task_id, "dida_sync_failed", Some(&detail))
+                        .map_err(|e| DidaError::Network { message: e })?;
+                }
+                Err(error)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dida::DidaRunner;
     use crate::store;
 
     fn t() -> Tracker {
@@ -2536,5 +3387,490 @@ mod tests {
             )
             .unwrap();
         assert_eq!(linked_parent, pending_parent_id);
+    }
+
+    // ------------------------------------------------------------------
+    // Pending queue and DIDA sync
+    // ------------------------------------------------------------------
+
+    struct MockDidaRunner {
+        calls: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+        responses: std::sync::Mutex<std::collections::VecDeque<Result<String, DidaError>>>,
+    }
+
+    impl MockDidaRunner {
+        fn failing(error: DidaError) -> std::sync::Arc<dyn DidaRunner> {
+            std::sync::Arc::new(Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                responses: std::sync::Mutex::new(std::collections::VecDeque::from([Err(error)])),
+            })
+        }
+
+        fn scripted(responses: Vec<Result<String, DidaError>>) -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                responses: std::sync::Mutex::new(responses.into()),
+            })
+        }
+
+        fn calls(&self) -> Vec<(String, Vec<String>)> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl DidaRunner for MockDidaRunner {
+        fn run(&self, cli_path: &str, args: &[String]) -> Result<String, DidaError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((cli_path.to_string(), args.to_vec()));
+            self.responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Ok("{}".to_string()))
+        }
+    }
+
+    fn dida_tracker(runner: std::sync::Arc<dyn DidaRunner>) -> Tracker {
+        Tracker::with_dida_runner(store::open_in_memory().unwrap(), runner)
+    }
+
+    fn manual_input(title: &str) -> PendingTaskInput {
+        PendingTaskInput {
+            title: title.to_string(),
+            ..Default::default()
+        }
+    }
+
+    fn dida_candidate(project: &str, task: &str, title: &str) -> DidaCandidateDto {
+        DidaCandidateDto {
+            project_id: project.to_string(),
+            task_id: task.to_string(),
+            title: title.to_string(),
+            note: Some("备注".to_string()),
+            due_date: Some("2026-11-28".to_string()),
+            assignee: Some("zhang".to_string()),
+            owner_known: true,
+        }
+    }
+
+    #[test]
+    fn pending_crud_validates_and_dedupes_dida_ids() {
+        let tr = t();
+        assert_eq!(
+            tr.create_pending_task(&manual_input("  ")).unwrap_err(),
+            "任务标题不能为空"
+        );
+        let created = tr.create_pending_task(&manual_input(" 写综述 ")).unwrap();
+        assert_eq!(created.title, "写综述");
+        assert_eq!(created.source, "manual");
+
+        let mut dida = manual_input("滴答任务");
+        dida.source = Some("dida".into());
+        dida.dida_project_id = Some("p1".into());
+        dida.dida_task_id = Some("t1".into());
+        tr.create_pending_task(&dida).unwrap();
+        assert_eq!(
+            tr.create_pending_task(&dida).unwrap_err(),
+            "该滴答任务已存在或已被忽略"
+        );
+
+        let mut manual_with_ids = manual_input("bad");
+        manual_with_ids.dida_project_id = Some("p1".into());
+        assert_eq!(
+            tr.create_pending_task(&manual_with_ids).unwrap_err(),
+            "手动任务不能携带滴答 ID"
+        );
+
+        let mut updated = manual_input("更新后的标题");
+        updated.est_seconds = Some(600);
+        let updated = tr.update_pending_task(&created.id, &updated).unwrap();
+        assert_eq!(updated.est_seconds, Some(600));
+        let missing = manual_input("missing");
+        assert!(tr.update_pending_task("missing", &missing).is_err());
+
+        assert_eq!(tr.list_pending_tasks().unwrap().len(), 2);
+        tr.delete_pending_task(&created.id).unwrap();
+        assert!(tr.delete_pending_task(&created.id).is_err());
+        assert_eq!(tr.list_pending_tasks().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn start_pending_task_creates_linked_task_and_removes_queue_row() {
+        let tr = t();
+        let mut input = manual_input("开始我");
+        input.est_seconds = Some(1200);
+        input.note = Some("备注".into());
+        input.tag = Some("科研".into());
+        let pending = tr.create_pending_task(&input).unwrap();
+
+        let task = tr.start_pending_task(&pending.id).unwrap();
+        assert_eq!(task.status, "running");
+        assert_eq!(task.name, "开始我");
+        assert_eq!(task.est_seconds, 1200);
+        assert_eq!(task.tag.as_deref(), Some("科研"));
+        assert_eq!(task.pending_task_id.as_deref(), Some(pending.id.as_str()));
+        assert!(tr.list_pending_tasks().unwrap().is_empty());
+        let detail = tr.task_detail(&task.id).unwrap();
+        assert_eq!(
+            detail
+                .events
+                .iter()
+                .map(|e| e.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["created", "started"]
+        );
+    }
+
+    #[test]
+    fn start_pending_task_inherits_dida_ids() {
+        let tr = t();
+        let mut input = manual_input("滴答来源");
+        input.source = Some("dida".into());
+        input.dida_project_id = Some("p1".into());
+        input.dida_task_id = Some("t1".into());
+        let pending = tr.create_pending_task(&input).unwrap();
+        let task = tr.start_pending_task(&pending.id).unwrap();
+        assert_eq!(task.dida_project_id.as_deref(), Some("p1"));
+        assert_eq!(task.dida_task_id.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn blocked_start_does_not_mutate_queue_or_tasks() {
+        let tr = t();
+        let pending = tr.create_pending_task(&manual_input("blocked")).unwrap();
+        let running = tr.create_task("running", 60, None, None).unwrap();
+        tr.pause("rest").unwrap();
+
+        let tasks_before = tr.list_paused().unwrap().len();
+        let err = tr.start_pending_task(&pending.id).unwrap_err();
+        assert_eq!(err, "已有进行中或暂停的任务，请先完成或切换");
+        assert_eq!(tr.list_pending_tasks().unwrap().len(), 1);
+        assert_eq!(tr.list_paused().unwrap().len(), tasks_before);
+        assert!(tr.current().unwrap().is_some());
+        drop(running);
+        // Finish the paused task, then starting must work.
+        let _ = tr.finish(&tr.current().unwrap().unwrap().id);
+        tr.start_pending_task(&pending.id).unwrap();
+        assert!(tr.list_pending_tasks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn candidate_import_is_idempotent_and_respects_ignore_and_links() {
+        let tr = t();
+        let candidate = dida_candidate("p1", "t1", "导入我");
+        let imported = tr
+            .import_dida_candidates(std::slice::from_ref(&candidate))
+            .unwrap();
+        assert_eq!(imported.len(), 1);
+        assert_eq!(imported[0].source, "dida");
+        assert_eq!(imported[0].target_date.as_deref(), Some("2026-11-28"));
+        assert!(
+            tr.import_dida_candidates(std::slice::from_ref(&candidate))
+                .unwrap()
+                .is_empty()
+        );
+
+        // Linked tasks dedupe: start the imported row, import must skip.
+        let task = tr.start_pending_task(&imported[0].id).unwrap();
+        let _ = tr.finish(&task.id);
+        let other = dida_candidate("p1", "t1", "重复链接");
+        assert!(tr.import_dida_candidates(&[other]).unwrap().is_empty());
+
+        // Ignored tasks dedupe.
+        tr.ignore_dida_tasks(&[dida_candidate("p1", "t2", "忽略我")])
+            .unwrap();
+        assert!(
+            tr.import_dida_candidates(&[dida_candidate("p1", "t2", "忽略我")])
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn ignore_list_persists_by_project_and_task() {
+        let tr = t();
+        let ignored = tr
+            .ignore_dida_tasks(&[dida_candidate("p1", "t1", "A")])
+            .unwrap();
+        assert_eq!(ignored.len(), 1);
+        assert_eq!(ignored[0].project_id, "p1");
+        assert_eq!(ignored[0].task_id, "t1");
+        assert_eq!(tr.list_dida_ignored_tasks().unwrap().len(), 1);
+        // Re-ignore is idempotent.
+        let again = tr
+            .ignore_dida_tasks(&[dida_candidate("p1", "t1", "A")])
+            .unwrap();
+        assert_eq!(again.len(), 1);
+    }
+
+    #[test]
+    fn candidate_listing_filters_and_dedupes() {
+        let runner = MockDidaRunner::scripted(vec![Ok(
+            r#"{"tasks":[
+                {"id":"t1","projectId":"p1","title":"我的任务","assignee":"zhang"},
+                {"id":"t2","projectId":"p1","title":"成员任务","members":[{"username":"li","self":true}]},
+                {"id":"t3","projectId":"p1","title":"未知负责人"},
+                {"id":"t4","projectId":"p1","title":"别人的任务","assignee":"wang"}
+            ]}"#.to_string(),
+        )]);
+        let tr = dida_tracker(runner);
+        let candidates = tr
+            .list_dida_candidates(Some("zhang"), Some("2026-11-01"), Some("2026-11-30"))
+            .unwrap();
+        // Username filter wins, so member-self and unknown-owner are excluded.
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].task_id, "t1");
+        assert!(candidates[0].owner_known);
+
+        let runner = MockDidaRunner::scripted(vec![Ok(
+            r#"{"tasks":[
+                {"id":"t1","projectId":"p1","title":"我的任务","assignee":"zhang"},
+                {"id":"t2","projectId":"p1","title":"成员任务","members":[{"username":"li","self":true}]},
+                {"id":"t3","projectId":"p1","title":"未知负责人"}
+            ]}"#.to_string(),
+        )]);
+        let tr = Tracker::with_dida_runner(tr.conn.into_inner().unwrap(), runner);
+        let candidates = tr.list_dida_candidates(None, None, None).unwrap();
+        let by_task = |id: &str| {
+            candidates
+                .iter()
+                .find(|c| c.task_id == id)
+                .map(|c| (c.owner_known, c.assignee.clone()))
+        };
+        assert_eq!(candidates.len(), 3);
+        assert_eq!(by_task("t1"), Some((false, Some("zhang".to_string()))));
+        assert_eq!(by_task("t2"), Some((true, Some("li".to_string()))));
+        assert_eq!(by_task("t3"), Some((false, None)));
+
+        // Import one candidate; the next sync must dedupe it out of the list.
+        tr.import_dida_candidates(std::slice::from_ref(&candidates[0]))
+            .unwrap();
+        let runner = MockDidaRunner::scripted(vec![Ok(
+            r#"{"tasks":[{"id":"t1","projectId":"p1","title":"我的任务"}]}"#.to_string(),
+        )]);
+        let tr = Tracker::with_dida_runner(tr.conn.into_inner().unwrap(), runner);
+        assert!(
+            tr.list_dida_candidates(None, None, None)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn candidate_errors_are_typed() {
+        let runner = MockDidaRunner::scripted(vec![Err(DidaError::NotLoggedIn {
+            message: "please login".into(),
+        })]);
+        let tr = dida_tracker(runner);
+        match tr.list_dida_candidates(None, None, None).unwrap_err() {
+            DidaError::NotLoggedIn { .. } => {}
+            other => panic!("unexpected error: {other:?}"),
+        }
+        let runner = MockDidaRunner::scripted(vec![Ok("not json".into())]);
+        let tr = Tracker::with_dida_runner(tr.conn.into_inner().unwrap(), runner);
+        assert!(matches!(
+            tr.list_dida_candidates(None, None, None),
+            Err(DidaError::Parse { .. })
+        ));
+    }
+
+    fn finished_dida_task(runner: std::sync::Arc<dyn DidaRunner>) -> (Tracker, String) {
+        let tr = dida_tracker(runner);
+        let mut input = manual_input("滴答回写任务");
+        input.source = Some("dida".into());
+        input.dida_project_id = Some("p1".into());
+        input.dida_task_id = Some("t1".into());
+        let pending = tr.create_pending_task(&input).unwrap();
+        let task = tr.start_pending_task(&pending.id).unwrap();
+        tr.finish(&task.id).unwrap();
+        (tr, task.id)
+    }
+
+    #[test]
+    fn local_finish_succeeds_even_when_dida_writeback_fails() {
+        let runner = MockDidaRunner::failing(DidaError::NotLoggedIn {
+            message: "please login".into(),
+        });
+        let tr = dida_tracker(runner);
+        let mut input = manual_input("滴答回写任务");
+        input.source = Some("dida".into());
+        input.dida_project_id = Some("p1".into());
+        input.dida_task_id = Some("t1".into());
+        let pending = tr.create_pending_task(&input).unwrap();
+        let task = tr.start_pending_task(&pending.id).unwrap();
+        // The local finish itself never invokes the runner and must succeed.
+        let finished = tr.finish(&task.id).unwrap();
+        assert_eq!(finished.status, "done");
+        assert_eq!(finished.dida_sync_status, None);
+    }
+
+    #[test]
+    fn writeback_success_appends_summary_once_and_records_state() {
+        let runner = MockDidaRunner::scripted(vec![
+            Ok(r#"{"content":"原始备注"}"#.to_string()),
+            Ok("{}".to_string()),
+        ]);
+        let (tr, task_id) = finished_dida_task(runner.clone());
+        tr.set_setting(crate::dida::DIDA_SYNC_ENABLED_KEY, "true")
+            .unwrap();
+        tr.dida_writeback_if_enabled(&task_id).unwrap();
+
+        let calls = runner.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].1, crate::dida::show_command_args("p1", "t1"));
+        assert_eq!(calls[1].1.len(), 10);
+        assert_eq!(calls[1].1[4], "--task-id");
+        assert_eq!(calls[1].1[5], "t1");
+        assert_eq!(calls[1].1[6], "--status");
+        assert_eq!(calls[1].1[7], "completed");
+        assert_eq!(calls[1].1[8], "--content");
+        let content = calls[1].1[9].clone();
+        assert!(content.starts_with("原始备注"));
+        assert!(content.contains(&format!("traceTime ID: {task_id}")));
+        assert!(content.contains("由 traceTime 标注"));
+
+        let task = tr.task_detail(&task_id).unwrap().task;
+        assert_eq!(task.dida_sync_status.as_deref(), Some("success"));
+        assert!(task.dida_synced_at.is_some());
+        let events = tr.task_detail(&task_id).unwrap().events;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.kind == "dida_sync_succeeded")
+                .count(),
+            1
+        );
+        assert!(events.iter().all(|e| e.kind != "dida_sync_failed"));
+
+        // A repeated success appends no new sync event (only new outcomes do).
+        let runner = MockDidaRunner::scripted(vec![
+            Ok(r#"{"content":"原始备注"}"#.to_string()),
+            Ok("{}".to_string()),
+        ]);
+        let tr = Tracker::with_dida_runner(tr.conn.into_inner().unwrap(), runner);
+        tr.dida_writeback_if_enabled(&task_id).unwrap();
+        let events = tr.task_detail(&task_id).unwrap().events;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.kind == "dida_sync_succeeded")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn failed_writeback_keeps_local_state_done_and_records_error() {
+        let runner = MockDidaRunner::scripted(vec![
+            Ok(r#"{"content":"x"}"#.to_string()),
+            Err(DidaError::Timeout {
+                message: "slow".into(),
+            }),
+        ]);
+        let (tr, task_id) = finished_dida_task(runner);
+        tr.set_setting(crate::dida::DIDA_SYNC_ENABLED_KEY, "true")
+            .unwrap();
+        assert!(tr.dida_writeback_if_enabled(&task_id).is_err());
+
+        let task = tr.task_detail(&task_id).unwrap().task;
+        assert_eq!(task.status, "done");
+        assert_eq!(task.dida_sync_status.as_deref(), Some("failed"));
+        assert!(task.dida_sync_error.unwrap().contains("DIDA 请求超时"));
+        assert_eq!(
+            tr.task_detail(&task_id)
+                .unwrap()
+                .events
+                .iter()
+                .filter(|e| e.kind == "dida_sync_failed")
+                .count(),
+            1
+        );
+
+        // Retry succeeds against a DIDA content that already contains the
+        // marker: the summary must not be appended twice.
+        let marked_content = serde_json::json!({
+            "content": format!("x\n\n[traceTime 完成摘要]\ntraceTime ID: {task_id}\n由 traceTime 标注"),
+        })
+        .to_string();
+        let retry_runner = MockDidaRunner::scripted(vec![Ok(marked_content), Ok("{}".to_string())]);
+        let calls_source = retry_runner.clone();
+        let tr = Tracker::with_dida_runner(tr.conn.into_inner().unwrap(), retry_runner);
+        tr.retry_dida_sync(&task_id).unwrap();
+
+        let calls = calls_source.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].1[8], "--content");
+        let content = calls[1].1[9].clone();
+        assert_eq!(
+            content.matches(&format!("traceTime ID: {task_id}")).count(),
+            1,
+            "summary must be written exactly once: {content}"
+        );
+        let task = tr.task_detail(&task_id).unwrap().task;
+        assert_eq!(task.dida_sync_status.as_deref(), Some("success"));
+        assert_eq!(
+            tr.task_detail(&task_id)
+                .unwrap()
+                .events
+                .iter()
+                .filter(|e| e.kind == "dida_sync_succeeded")
+                .count(),
+            1
+        );
+        assert_eq!(
+            tr.task_detail(&task_id)
+                .unwrap()
+                .events
+                .iter()
+                .filter(|e| e.kind == "dida_sync_failed")
+                .count(),
+            1,
+            "the earlier failure event stays append-only"
+        );
+    }
+
+    #[test]
+    fn disabled_sync_and_unlinked_tasks_do_not_write_back() {
+        let runner = MockDidaRunner::scripted(vec![]);
+        let (tr, task_id) = finished_dida_task(runner.clone());
+        // Disabled by default: nothing runs.
+        tr.dida_writeback_if_enabled(&task_id).unwrap();
+        assert!(runner.calls().is_empty());
+
+        // Manual tasks never link, so an enabled sync stays a no-op.
+        tr.set_setting(crate::dida::DIDA_SYNC_ENABLED_KEY, "true")
+            .unwrap();
+        let manual = tr.create_task("manual", 60, None, None).unwrap();
+        let _ = tr.finish(&manual.id);
+        tr.dida_writeback_if_enabled(&manual.id).unwrap();
+        assert!(runner.calls().is_empty());
+        let task = tr.task_detail(&manual.id).unwrap().task;
+        assert_eq!(task.dida_sync_status, None);
+    }
+
+    #[test]
+    fn retry_rejects_unlinked_and_unfinished_tasks() {
+        let tr = t();
+        assert_eq!(tr.retry_dida_sync("missing").unwrap_err(), "task not found");
+        let manual = tr.create_task("manual", 60, None, None).unwrap();
+        assert_eq!(
+            tr.retry_dida_sync(&manual.id).unwrap_err(),
+            "任务未关联滴答，无法回写"
+        );
+        let mut input = manual_input("滴答未完成任务");
+        input.source = Some("dida".into());
+        input.dida_project_id = Some("p1".into());
+        input.dida_task_id = Some("t1".into());
+        let pending = tr.create_pending_task(&input).unwrap();
+        // A paused manual task blocks the start, so finish the manual one first.
+        let _ = tr.finish(&manual.id);
+        let task = tr.start_pending_task(&pending.id).unwrap();
+        tr.pause("rest").unwrap();
+        assert_eq!(
+            tr.retry_dida_sync(&task.id).unwrap_err(),
+            "只有已完成的任务才能回写滴答"
+        );
     }
 }

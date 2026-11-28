@@ -18,6 +18,12 @@ export interface Task {
   finished_at: string | null
   paused_since: string | null
   reminder_muted: boolean
+  pending_task_id: string | null
+  dida_project_id: string | null
+  dida_task_id: string | null
+  dida_sync_status: DidaSyncStatus | null
+  dida_synced_at: string | null
+  dida_sync_error: string | null
 }
 
 export interface ReminderConfig {
@@ -75,6 +81,63 @@ export interface TaskPresets {
   durationMinutes: number[]
 }
 
+export type PendingTaskSource = 'manual' | 'dida'
+export type DidaSyncStatus = 'pending' | 'success' | 'failed'
+
+export interface PendingTask {
+  id: string
+  title: string
+  note: string | null
+  estSeconds: number | null
+  tag: string | null
+  targetDate: string | null
+  source: PendingTaskSource
+  didaProjectId: string | null
+  didaTaskId: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface PendingTaskInput {
+  title: string
+  note?: string | null
+  estSeconds?: number | null
+  tag?: string | null
+  targetDate?: string | null
+  source?: PendingTaskSource
+  didaProjectId?: string | null
+  didaTaskId?: string | null
+}
+
+export type DidaSyncErrorKind =
+  | 'cli_missing'
+  | 'not_logged_in'
+  | 'timeout'
+  | 'parse'
+  | 'network'
+
+export interface DidaSyncError {
+  kind: DidaSyncErrorKind
+  message: string
+}
+
+export interface DidaCandidate {
+  projectId: string
+  taskId: string
+  title: string
+  note: string | null
+  dueDate: string | null
+  assignee: string | null
+  ownerKnown: boolean
+}
+
+export interface DidaIgnoredTask {
+  projectId: string
+  taskId: string
+  title: string | null
+  ignoredAt: string
+}
+
 export const PAUSE_REASONS = [
   { value: 'rest', label: '临时离开' },
   { value: 'disturbance', label: '被干扰' },
@@ -127,6 +190,31 @@ export const setWidgetHeight = (height: number) => invoke<void>('set_widget_heig
 export const deleteTask = (taskId: string) => invoke<void>('delete_task', { taskId })
 export const deleteTasks = (ids: string[]) => invoke<void>('delete_tasks', { ids })
 
+
+export const listPendingTasks = () => invoke<PendingTask[]>('list_pending_tasks')
+export const createPendingTask = (input: PendingTaskInput) =>
+  invoke<PendingTask>('create_pending_task', { input })
+export const updatePendingTask = (id: string, input: PendingTaskInput) =>
+  invoke<PendingTask>('update_pending_task', { id, input })
+export const deletePendingTask = (id: string) => invoke<void>('delete_pending_task', { id })
+export const startPendingTask = (id: string) => invoke<Task>('start_pending_task', { id })
+
+export const listDidaCandidates = (
+  options: { username?: string | null; dueFrom?: string | null; dueTo?: string | null } = {},
+) =>
+  invoke<DidaCandidate[]>('list_dida_candidates', {
+    username: options.username ?? null,
+    dueFrom: options.dueFrom ?? null,
+    dueTo: options.dueTo ?? null,
+  })
+export const importDidaCandidates = (candidates: DidaCandidate[]) =>
+  invoke<PendingTask[]>('import_dida_candidates', { candidates })
+export const ignoreDidaTasks = (candidates: DidaCandidate[]) =>
+  invoke<DidaIgnoredTask[]>('ignore_dida_tasks', { candidates })
+export const listDidaIgnoredTasks = () => invoke<DidaIgnoredTask[]>('list_dida_ignored_tasks')
+export const deleteDidaIgnoredTask = (projectId: string, taskId: string) =>
+  invoke<void>('delete_dida_ignored_task', { projectId, taskId })
+export const retryDidaSync = (taskId: string) => invoke<void>('retry_dida_sync', { taskId })
 
 export const checkReminders = (expectedTaskId: string) =>
   invoke<ReminderCheck>('check_reminders', { expectedTaskId })

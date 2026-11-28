@@ -12,7 +12,18 @@ export const REMINDER_SETTING_KEYS = [
   'reminder_overdue_enabled',
   'reminder_overdue_notify',
   'reminder_overdue_interval_minutes',
+]
+
+export const DIDA_SETTING_KEYS = [
+  'dida_sync_enabled',
+  'dida_cli_path',
+  'dida_username',
 ] as const
+
+export const DIDA_SYNC_ENABLED_KEY = 'dida_sync_enabled' as const
+export const DIDA_CLI_PATH_KEY = 'dida_cli_path' as const
+export const DIDA_USERNAME_KEY = 'dida_username' as const
+export const DEFAULT_DIDA_CLI_PATH = 'dida'
 
 export const BACKGROUND_MODES = ['glass', 'translucent', 'opaque'] as const
 export const DEFAULT_BACKGROUND_MODE = 'glass' as const
@@ -29,8 +40,8 @@ export const IDLE_FADE_OPACITY_MAX = 90
 export type ReminderSettingKey = typeof REMINDER_SETTING_KEYS[number]
 export type ReminderSettingValues = Record<ReminderSettingKey, string>
 export type BackgroundMode = typeof BACKGROUND_MODES[number]
-export type SettingKey = ReminderSettingKey | typeof BACKGROUND_MODE_KEY | typeof BACKGROUND_OPACITY_KEY | typeof IDLE_FADE_OPACITY_KEY
-export type SettingValues = ReminderSettingValues & Record<typeof BACKGROUND_MODE_KEY, BackgroundMode> & Record<typeof BACKGROUND_OPACITY_KEY, string> & Record<typeof IDLE_FADE_OPACITY_KEY, string>
+export type SettingKey = ReminderSettingKey | typeof BACKGROUND_MODE_KEY | typeof BACKGROUND_OPACITY_KEY | typeof IDLE_FADE_OPACITY_KEY | typeof DIDA_SYNC_ENABLED_KEY | typeof DIDA_CLI_PATH_KEY | typeof DIDA_USERNAME_KEY
+export type SettingValues = ReminderSettingValues & Record<typeof BACKGROUND_MODE_KEY, BackgroundMode> & Record<typeof BACKGROUND_OPACITY_KEY, string> & Record<typeof IDLE_FADE_OPACITY_KEY, string> & Record<typeof DIDA_SYNC_ENABLED_KEY, string> & Record<typeof DIDA_CLI_PATH_KEY, string> & Record<typeof DIDA_USERNAME_KEY, string>
 
 export type SettingSpec = {
   key: ReminderSettingKey
@@ -69,6 +80,9 @@ export function defaultSettings(): SettingValues {
     background_mode: DEFAULT_BACKGROUND_MODE,
     background_opacity: String(DEFAULT_BACKGROUND_OPACITY),
     idle_fade_opacity: String(DEFAULT_IDLE_FADE_OPACITY),
+    dida_sync_enabled: 'false',
+    dida_cli_path: DEFAULT_DIDA_CLI_PATH,
+    dida_username: '',
   }
 }
 
@@ -117,7 +131,7 @@ export async function loadStoredSettings(get: (key: SettingKey) => Promise<strin
   const values = defaultSettings()
   let hasInvalidValues = false
   let readFailed = false
-  const keys = [...REMINDER_SETTING_KEYS, BACKGROUND_MODE_KEY, BACKGROUND_OPACITY_KEY, IDLE_FADE_OPACITY_KEY] as const
+  const keys = [...REMINDER_SETTING_KEYS, BACKGROUND_MODE_KEY, BACKGROUND_OPACITY_KEY, IDLE_FADE_OPACITY_KEY, ...DIDA_SETTING_KEYS] as const
   const results = await Promise.allSettled(keys.map(async key => get(key)))
   keys.forEach((key, index) => {
     const result = results[index]
@@ -144,6 +158,12 @@ export async function loadStoredSettings(get: (key: SettingKey) => Promise<strin
       const opacity = normalizeIdleFadeOpacity(value)
       if (String(opacity) === value) values[key] = String(opacity)
       else hasInvalidValues = true
+    } else if (key === DIDA_SYNC_ENABLED_KEY) {
+      if (value === 'true' || value === 'false' || value === '1' || value === '0') {
+        values[key] = value === '1' ? 'true' : value === '0' ? 'false' : value
+      } else hasInvalidValues = true
+    } else if (key === DIDA_CLI_PATH_KEY || key === DIDA_USERNAME_KEY) {
+      values[key] = value
     } else {
       const normalized = normalizeValue(SPEC_BY_KEY.get(key)!, value, true)
       if (normalized === undefined) hasInvalidValues = true
@@ -203,6 +223,15 @@ export function normalizeSettings(
   if (rawIdleOpacity !== undefined && String(idleOpacity) !== String(rawIdleOpacity).trim()) {
     errors.push(`闲置不透明度必须是 ${IDLE_FADE_OPACITY_MIN}–${IDLE_FADE_OPACITY_MAX} 的整数`)
   }
+  const rawDidaEnabled = input.dida_sync_enabled
+  const didaEnabled = rawDidaEnabled === undefined || String(rawDidaEnabled).trim() === ''
+    ? undefined
+    : String(rawDidaEnabled).trim()
+  if (didaEnabled !== undefined && didaEnabled !== 'true' && didaEnabled !== 'false') {
+    errors.push('滴答回写启用状态必须为 true 或 false')
+  }
+  const didaCliPath = String(input.dida_cli_path ?? '').trim() || DEFAULT_DIDA_CLI_PATH
+  const didaUsername = String(input.dida_username ?? '').trim()
   if (errors.length > 0) return { values: defaultSettings(), errors }
   return {
     values: {
@@ -210,6 +239,9 @@ export function normalizeSettings(
       background_mode: background,
       background_opacity: String(opacity),
       idle_fade_opacity: String(idleOpacity),
+      dida_sync_enabled: didaEnabled ?? 'false',
+      dida_cli_path: didaCliPath,
+      dida_username: didaUsername,
     },
     errors,
   }

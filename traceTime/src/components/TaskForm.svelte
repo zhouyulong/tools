@@ -55,7 +55,7 @@
     <span>开始任务</span>
     <span class="header-actions">
       <button class="ghost" type="button" on:click={openSettings}>设置</button>
-      <button class="ghost" type="button" on:click={openHistory}>历史</button>
+      <button class="ghost" type="button" on:click={openHistory}>任务</button>
     </span>
   </div>
 
