@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { applyBackgroundMode, getSetting, getWidgetBackgroundMode, listDidaCandidates, saveSettings, setIdleFadeOpacity, type BackgroundModeResult, type DidaSyncError } from '../lib/api'
+  import { applyBackgroundMode, checkDidaCli, getSetting, getWidgetBackgroundMode, listDidaCandidates, saveSettings, setIdleFadeOpacity, type BackgroundModeResult, type DidaCliStatus, type DidaSyncError } from '../lib/api'
   import TaskPresetsSettings from './TaskPresetsSettings.svelte'
   import DidaIgnoredTasks from './DidaIgnoredTasks.svelte'
   import {
@@ -10,9 +10,13 @@
     normalizeSettings,
     type BackgroundMode,
     type ReminderSettingKey,
+    REMINDER_SOUND_KINDS,
+    REMINDER_SOUND_LABELS,
+    type ReminderSoundKind,
     type SettingKey,
     type SettingValues,
   } from '../lib/settings'
+  import { playReminderSound } from '../lib/reminder'
 
   const backgroundChoices: { value: BackgroundMode; label: string }[] = [
     { value: 'glass', label: '毛玻璃（默认）' },
@@ -33,6 +37,8 @@
   let diagnosingDida = false
   let didaDiagnostic = ''
   let didaDiagnosticError: DidaSyncError | null = null
+  let checkingDidaCli = false
+  let didaStatus: DidaCliStatus | null = null
 
 
   function edit(key: SettingKey, value: string) {
@@ -54,6 +60,31 @@
     settingsReadFailed = settings.readFailed
     backgroundResult = background
     loading = false
+    void checkDidaCliPath()
+  }
+
+  async function checkDidaCliPath() {
+    if (checkingDidaCli) return
+    checkingDidaCli = true
+    try {
+      didaStatus = await checkDidaCli(values.dida_cli_path)
+    } catch (error) {
+      didaStatus = {
+        installed: false,
+        loggedIn: false,
+        cliPath: values.dida_cli_path,
+        message: String(error),
+        helpUrl: 'https://help.dida365.com/articles/7464976698707017728',
+      }
+    } finally {
+      checkingDidaCli = false
+    }
+  }
+
+  function previewReminderSound(kind: ReminderSoundKind | string) {
+    if (REMINDER_SOUND_KINDS.includes(kind as ReminderSoundKind)) {
+      void playReminderSound(kind as ReminderSoundKind, Number(values.reminder_volume))
+    }
   }
 
   async function save() {
@@ -240,6 +271,9 @@
       </label>
       <p class="settings-note">只调用本机 DIDA CLI，不读取或保存令牌。</p>
       <div class="dida-actions">
+        <button type="button" disabled={saving || checkingDidaCli} on:click={checkDidaCliPath}>
+          {checkingDidaCli ? '检测中…' : '检测 CLI'}
+        </button>
         <button type="button" disabled={saving || diagnosingDida} on:click={diagnoseDida}>
           {diagnosingDida ? '正在诊断…' : '连接诊断'}
         </button>
@@ -251,10 +285,85 @@
           <span>{didaDiagnosticError.message}</span>
         </p>
       {/if}
+      {#if didaStatus && !didaStatus.installed}
+        <div class="install-help">
+          <strong>未找到 DIDA CLI（{didaStatus.cliPath}）</strong>
+          <span>{didaStatus.message}</span>
+          <pre>npm install -g @suibiji/dida-cli
+dida auth login</pre>
+          <a href={didaStatus.helpUrl} target="_blank" rel="noreferrer">打开安装/使用帮助</a>
+        </div>
+      {:else if didaStatus && !didaStatus.loggedIn}
+        <div class="install-help">
+          <strong>DIDA CLI 已找到，但未确认登录</strong>
+          <span>{didaStatus.message}</span>
+          <pre>dida auth login</pre>
+          <a href={didaStatus.helpUrl} target="_blank" rel="noreferrer">打开安装/使用帮助</a>
+        </div>
+      {:else if didaStatus}
+        <p class="settings-note ok">已找到 CLI：{didaStatus.cliPath} · {didaStatus.message}</p>
+      {/if}
       <DidaIgnoredTasks />
     </section>
 
     <section>
+      <h2>提醒声音</h2>
+      <label class="opacity-row">
+        <span>提醒音量</span>
+        <span class="opacity-controls">
+          <input
+            aria-label="提醒音量"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            disabled={saving}
+            value={values.reminder_volume}
+            on:input={(event) => edit('reminder_volume', event.currentTarget.value)}
+          />
+          <output>{values.reminder_volume}%</output>
+        </span>
+      </label>
+      <div class="opacity-presets" aria-label="提醒音量快捷值">
+        {#each [30, 50, 70, 100] as preset}
+          <button type="button" disabled={saving} on:click={() => edit('reminder_volume', String(preset))}>
+            {preset}%
+          </button>
+        {/each}
+      </div>
+      <p class="settings-note">每个阶段可选择铃声并试听；紧急声音更长、更明显。</p>
+    </section>
+
+    <section>
+      <h2>提醒声音</h2>
+      <label class="opacity-row">
+        <span>提醒音量</span>
+        <span class="opacity-controls">
+          <input
+            aria-label="提醒音量"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            disabled={saving}
+            value={values.reminder_volume}
+            on:input={(event) => edit('reminder_volume', event.currentTarget.value)}
+          />
+          <output>{values.reminder_volume}%</output>
+        </span>
+      </label>
+      <div class="opacity-presets" aria-label="提醒音量快捷值">
+        {#each [30, 50, 70, 100] as preset}
+          <button type="button" disabled={saving} on:click={() => edit('reminder_volume', String(preset))}>
+            {preset}%
+          </button>
+        {/each}
+      </div>
+      <p class="settings-note">每个阶段可选择铃声并试听；紧急声音更长、更明显。</p>
+    </section>
+
+    <section>
+      <h2>总开关</h2>
       <label class="switch-row">
         <span>{spec('reminder_enabled').label}</span>
         <input
@@ -279,6 +388,17 @@
         <span>声音</span>
         <input type="checkbox" disabled={saving} checked={values.reminder_warn_sound === 'true'} on:change={(event) => edit('reminder_warn_sound', String(event.currentTarget.checked))} />
       </label>
+      <label class="number-row">
+        <span>铃声</span>
+        <select aria-label="提前预警铃声" disabled={saving} bind:value={values.reminder_warn_sound_kind}>
+          {#each REMINDER_SOUND_KINDS as kind}
+            <option value={kind}>{REMINDER_SOUND_LABELS[kind]}</option>
+          {/each}
+        </select>
+      </label>
+      <button class="preview-button" type="button" disabled={saving} on:click={() => previewReminderSound(values.reminder_warn_sound_kind)}>
+        试听预警声音
+      </button>
     </section>
 
     <section>
@@ -295,6 +415,17 @@
         <span>声音</span>
         <input type="checkbox" disabled={saving} checked={values.reminder_near_sound === 'true'} on:change={(event) => edit('reminder_near_sound', String(event.currentTarget.checked))} />
       </label>
+      <label class="number-row">
+        <span>铃声</span>
+        <select aria-label="临近截止铃声" disabled={saving} bind:value={values.reminder_near_sound_kind}>
+          {#each REMINDER_SOUND_KINDS as kind}
+            <option value={kind}>{REMINDER_SOUND_LABELS[kind]}</option>
+          {/each}
+        </select>
+      </label>
+      <button class="preview-button" type="button" disabled={saving} on:click={() => previewReminderSound(values.reminder_near_sound_kind)}>
+        试听临近声音
+      </button>
     </section>
 
     <section>
@@ -311,6 +442,21 @@
         <span>系统通知</span>
         <input type="checkbox" disabled={saving} checked={values.reminder_due_notify === 'true'} on:change={(event) => edit('reminder_due_notify', String(event.currentTarget.checked))} />
       </label>
+      <label class="switch-row">
+        <span>应用内声音</span>
+        <input type="checkbox" disabled={saving} checked={values.reminder_due_sound_enabled === 'true'} on:change={(event) => edit('reminder_due_sound_enabled', String(event.currentTarget.checked))} />
+      </label>
+      <label class="number-row">
+        <span>铃声</span>
+        <select aria-label="到期铃声" disabled={saving} bind:value={values.reminder_due_sound_kind}>
+          {#each REMINDER_SOUND_KINDS as kind}
+            <option value={kind}>{REMINDER_SOUND_LABELS[kind]}</option>
+          {/each}
+        </select>
+      </label>
+      <button class="preview-button" type="button" disabled={saving} on:click={() => previewReminderSound(values.reminder_due_sound_kind)}>
+        试听到期声音
+      </button>
     </section>
 
     <section>
@@ -323,11 +469,27 @@
         <span>系统通知</span>
         <input type="checkbox" disabled={saving} checked={values.reminder_overdue_notify === 'true'} on:change={(event) => edit('reminder_overdue_notify', String(event.currentTarget.checked))} />
       </label>
+      <label class="switch-row">
+        <span>应用内声音</span>
+        <input type="checkbox" disabled={saving} checked={values.reminder_overdue_sound_enabled === 'true'} on:change={(event) => edit('reminder_overdue_sound_enabled', String(event.currentTarget.checked))} />
+      </label>
+      <label class="number-row">
+        <span>铃声</span>
+        <select aria-label="超时铃声" disabled={saving} bind:value={values.reminder_overdue_sound_kind}>
+          {#each REMINDER_SOUND_KINDS as kind}
+            <option value={kind}>{REMINDER_SOUND_LABELS[kind]}</option>
+          {/each}
+        </select>
+      </label>
       <label class="number-row">
         <span>重复周期</span>
         <span><input aria-label="超时重复周期" type="number" disabled={saving} min="1" max="1440" step="1" value={values.reminder_overdue_interval_minutes} on:input={(event) => edit('reminder_overdue_interval_minutes', event.currentTarget.value)} /> 分钟</span>
       </label>
+      <button class="preview-button" type="button" disabled={saving} on:click={() => previewReminderSound(values.reminder_overdue_sound_kind)}>
+        试听超时声音
+      </button>
     </section>
+
   {/if}
 
   {#if errors.length > 0}
@@ -372,6 +534,12 @@
   .dida-diagnostic-error { margin: 6px 0 0; padding: 6px; border-radius: 5px; color: #ffb2ab; background: rgba(207, 87, 77, 0.15); font-size: 10px; }
   .dida-diagnostic-error strong { display: block; }
   .dida-diagnostic-error span { display: block; word-break: break-word; }
+  .install-help { margin-top: 8px; padding: 7px; border: 1px solid rgba(255,177,119,0.35); border-radius: 6px; color: #f3c272; background: rgba(243,194,114,0.08); font-size: 10px; }
+  .install-help strong, .install-help span, .install-help pre { display: block; }
+  .install-help pre { margin: 5px 0; padding: 6px; overflow-x: auto; color: #e8e8ea; background: #191a1e; border-radius: 4px; white-space: pre; }
+  .install-help a { color: #8ab4ff; }
+  .settings-note.ok { color: #7bd88f; }
+  .preview-button { width: 100%; height: 22px; margin-top: 7px; cursor: pointer; }
   .errors { margin: 6px 0 0; padding-left: 18px; color: #ff8177; }
   .saved { margin: 6px 0 0; color: #7bd88f; font-weight: 600; }
 </style>

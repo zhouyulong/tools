@@ -16,7 +16,7 @@
     type ReminderConfig,
     type Task,
   } from '../lib/api'
-  import { createReminderPulseQueue, playReminderChime, type ReminderPulse } from '../lib/reminder'
+  import { createReminderPulseQueue, playReminderSound, type ReminderPulse } from '../lib/reminder'
   import { createIdleFadeController } from '../lib/idleFade'
   import { createWidgetHeightObserver } from '../lib/widgetHeight'
   import {
@@ -76,7 +76,7 @@
         processedReminderKeys.add(key)
         pulses.enqueue(reminder)
         if (reminder.sound) {
-          void playReminderChime(reminder.level === 'warn' ? 'soft' : 'urgent')
+          void playReminderSound(reminder.soundKind, reminderConfig?.reminderVolume ?? 70)
         }
         if (reminder.notify) {
           void sendReminderNotification(current.id, reminder.node, reminder.level, reminder.title, reminder.body).catch(() => {})

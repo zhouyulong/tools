@@ -40,6 +40,13 @@ export interface ReminderConfig {
   warnSound: boolean
   nearSound: boolean
   dueNotify: boolean
+  reminderVolume: number
+  warnSoundKind: ReminderSoundKind
+  nearSoundKind: ReminderSoundKind
+  dueSoundEnabled: boolean
+  dueSoundKind: ReminderSoundKind
+  overdueSoundEnabled: boolean
+  overdueSoundKind: ReminderSoundKind
 }
 
 export interface Reminder {
@@ -49,7 +56,10 @@ export interface Reminder {
   body: string
   notify: boolean
   sound: boolean
+  soundKind: ReminderSoundKind
 }
+
+export type ReminderSoundKind = 'gentle' | 'clear' | 'prominent' | 'urgent'
 
 export interface ReminderCheck {
   netSeconds: number
@@ -138,6 +148,14 @@ export interface DidaIgnoredTask {
   ignoredAt: string
 }
 
+export interface DidaCliStatus {
+  installed: boolean
+  loggedIn: boolean
+  cliPath: string
+  message: string
+  helpUrl: string
+}
+
 export const PAUSE_REASONS = [
   { value: 'rest', label: '临时离开' },
   { value: 'disturbance', label: '被干扰' },
@@ -218,6 +236,8 @@ export const retryDidaSync = (taskId: string) => invoke<void>('retry_dida_sync',
 
 export const checkReminders = (expectedTaskId: string) =>
   invoke<ReminderCheck>('check_reminders', { expectedTaskId })
+export const checkDidaCli = (cliPath?: string | null) =>
+  invoke<DidaCliStatus>('check_dida_cli', { cliPath: cliPath ?? null })
 export const setReminderMuted = (expectedTaskId: string, muted: boolean) =>
   invoke<Task>('set_reminder_muted', { expectedTaskId, muted })
 export const sendReminderNotification = (taskId: string, node: string, level: Reminder['level'], title: string, body: string) =>

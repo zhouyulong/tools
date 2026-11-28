@@ -31,6 +31,7 @@
 | DI-01 | 支持今天、明天、自定义范围、不限日期 | `DidaCandidatesPanel.svelte` 生成 dueFrom/dueTo；`dida::search_args_include_only_requested_bounds` |
 | DI-02 | 候选可按标题、备注、项目、任务 ID、负责人、截止日期本地过滤 | `DidaCandidatesPanel.svelte` |
 | DI-03 | CLI 未登录、缺失、超时、解析失败、网络失败显示具体错误 | `DidaError` 类型化错误；`tests/api.test.ts` 与 Rust `candidate_errors_are_typed` |
+| DI-07 | 设置可检测 CLI；缺失时显示安装/登录命令和官方帮助 | 设置页 CLI 状态；Rust `cli_status_reports_installed_and_login_state` |
 | DI-04 | 负责人按配置用户名或成员 `self=true` 判断，未知负责人有标记 | `dida::username_filter_wins_over_member_self`、`member_self_is_used_without_username_and_unknown_owner_is_flagged` |
 | DI-05 | 候选只进入候选列表；导入后才进入队列 | 后端 `list_dida_candidates` 不写库；`import_dida_candidates` 才写入 |
 | DI-06 | 导入去重，避免与队列/正式任务/忽略列表重复 | `tracker::candidate_import_is_idempotent_and_respects_ignore_and_links` |
@@ -60,6 +61,8 @@
 | RE-01 | warn/near/due/overdue 分档变色、加粗、放大且行高稳定 | `WidgetRunning.svelte` 级别样式；`tests/widget-render.test.ts` |
 | RE-02 | running/paused 动作按钮有最小宽度、间距和稳定高度 | `WidgetRunning.svelte` `.actions` 样式；`tests/widget-render.test.ts` 通过 |
 | RE-03 | 完成和放弃均有二次确认，任务变更/错误后重置确认 | `WidgetRunning.svelte`；既有渲染测试 |
+| RE-04 | 铃声有四种、全局音量可调、各阶段可试听；到期/超时也支持应用内声音 | `reminder.ts`、`SettingsView.svelte`、`ReminderConfig` |
+| EX-01 | 历史任务可按日期范围导出；单天导出起止同日 | `HistoryView.svelte`、`taskLocalDay`、`tests/history.test.ts` |
 
 ## 已执行验证
 

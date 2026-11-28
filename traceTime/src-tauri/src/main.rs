@@ -107,6 +107,7 @@ fn main() {
             background::set_widget_idle_fade,
             background::set_idle_fade_opacity,
             commands::check_reminders,
+            commands::check_dida_cli,
             commands::set_reminder_muted,
             commands::send_reminder_notification,
             commands::open_history,

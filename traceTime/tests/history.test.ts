@@ -126,3 +126,11 @@ test('batch export keeps single-task items and uses a stable local-date filename
   assert.deepEqual(buildTasksExport([], exportedAt), [])
   assert.equal(batchExportFileName(3, new Date('2026-11-26T10:00:00Z')), 'tracetime-tasks-3-2026-11-26.json')
 })
+
+test('export date selection uses the task local calendar day', async () => {
+  const { taskLocalDay } = await import('../src/lib/history.ts')
+  assert.equal(taskLocalDay('2026-11-26T00:30:00+08:00'), '2026-11-26')
+  assert.equal(taskLocalDay('2026-11-26T05:30:00+08:00'), '2026-11-26')
+  assert.equal(taskLocalDay(null), '')
+  assert.equal(taskLocalDay('invalid'), '')
+})

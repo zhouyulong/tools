@@ -1,4 +1,4 @@
-use crate::dida::{DidaCandidateDto, DidaError, DidaIgnoredTaskDto};
+use crate::dida::{DidaCandidateDto, DidaCliStatusDto, DidaError, DidaIgnoredTaskDto};
 use crate::position::PositionWriter;
 use crate::reminder::{ReminderCheckDto, ReminderLevel};
 use crate::tracker::{
@@ -179,6 +179,14 @@ pub fn delete_duration_preset(
 #[tauri::command]
 pub fn check_reminders(state: State<'_, Tracker>, expected_task_id: String) -> R<ReminderCheckDto> {
     state.check_reminders(&expected_task_id)
+}
+
+#[tauri::command]
+pub fn check_dida_cli(
+    state: State<'_, Tracker>,
+    cli_path: Option<String>,
+) -> Result<DidaCliStatusDto, String> {
+    state.check_dida_cli(cli_path.as_deref())
 }
 
 #[tauri::command]

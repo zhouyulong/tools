@@ -184,6 +184,14 @@
       <strong>{didaErrorLabel(syncError.kind)}</strong>
       <span>{syncError.message}</span>
     </p>
+    {#if syncError.kind === 'cli_missing'}
+      <div class="install-help">
+        <span>未检测到 DIDA CLI。请先安装并登录：</span>
+        <pre>npm install -g @suibiji/dida-cli
+dida auth login</pre>
+        <a href="https://help.dida365.com/articles/7464976698707017728" target="_blank" rel="noreferrer">打开安装/使用帮助</a>
+      </div>
+    {/if}
   {:else if error}
     <p class="error">{error}</p>
   {/if}
@@ -247,6 +255,10 @@
   .controls button { flex: none; cursor: pointer; }
   .date-controls { grid-template-columns: 1fr 1fr; display: grid; }
   .filter { width: 100%; margin-top: 8px; }
+  .install-help { margin: 8px 0 0; padding: 7px; border: 1px solid rgba(255,177,119,0.35); border-radius: 6px; color: #f3c272; background: rgba(243,194,114,0.08); font-size: 10px; }
+  .install-help span, .install-help pre { display: block; }
+  .install-help pre { margin: 5px 0; padding: 6px; overflow-x: auto; color: #e8e8ea; background: #191a1e; border-radius: 4px; white-space: pre; }
+  .install-help a { color: #8ab4ff; }
   .batch { display: flex; gap: 6px; margin-top: 8px; }
   .batch button { cursor: pointer; }
   ul { margin: 8px 0 0; padding: 0; list-style: none; }

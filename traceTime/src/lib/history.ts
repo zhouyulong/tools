@@ -95,3 +95,12 @@ export function batchExportFileName(count: number, date: Date = new Date()): str
 export function exportFileName(task: Task): string {
   return `tracetime-${encodeURIComponent(task.name)}-${task.id.slice(0, 8)}.json`
 }
+
+/** Local calendar day used by history grouping and date-range exports. */
+export function taskLocalDay(value: string | null): string {
+  const timestamp = Date.parse(value ?? '')
+  if (!Number.isFinite(timestamp)) return ''
+  return new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+  }).format(new Date(timestamp))
+}

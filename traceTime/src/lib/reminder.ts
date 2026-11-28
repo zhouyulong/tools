@@ -1,6 +1,7 @@
 import type { Reminder, ReminderConfig } from './api'
 
 export type ReminderLevel = 'none' | Reminder['level']
+export type ReminderSoundKind = Reminder['soundKind']
 export type ReminderPulse = Pick<Reminder, 'node' | 'level'>
 const PULSE_MS = 3000
 
@@ -62,13 +63,53 @@ export function createReminderPulseQueue(show: (pulse: ReminderPulse | null) => 
 
 let audioContext: AudioContext | null = null
 
-function chimeSegment(context: AudioContext, frequency: number, start: number, duration: number) {
+type SoundStep = { frequency: number; start: number; duration: number; strength: number }
+const SOUND_PATTERNS: Record<ReminderSoundKind, { steps: SoundStep[] }> = {
+  gentle: {
+    steps: [
+      { frequency: 523, start: 0, duration: 0.24, strength: 0.58 },
+      { frequency: 659, start: 0.18, duration: 0.36, strength: 0.68 },
+    ],
+  },
+  clear: {
+    steps: [
+      { frequency: 660, start: 0, duration: 0.20, strength: 0.72 },
+      { frequency: 784, start: 0.18, duration: 0.24, strength: 0.82 },
+      { frequency: 988, start: 0.36, duration: 0.38, strength: 0.90 },
+    ],
+  },
+  prominent: {
+    steps: [
+      { frequency: 740, start: 0, duration: 0.20, strength: 0.90 },
+      { frequency: 880, start: 0.20, duration: 0.26, strength: 1.00 },
+      { frequency: 1047, start: 0.40, duration: 0.48, strength: 1.08 },
+    ],
+  },
+  urgent: {
+    steps: [
+      { frequency: 988, start: 0, duration: 0.14, strength: 1.08 },
+      { frequency: 880, start: 0.18, duration: 0.20, strength: 1.00 },
+      { frequency: 988, start: 0.42, duration: 0.14, strength: 1.08 },
+      { frequency: 880, start: 0.60, duration: 0.20, strength: 1.00 },
+      { frequency: 988, start: 0.84, duration: 0.16, strength: 1.12 },
+      { frequency: 880, start: 1.02, duration: 0.26, strength: 1.05 },
+    ],
+  },
+}
+
+function chimeSegment(
+  context: AudioContext,
+  frequency: number,
+  start: number,
+  duration: number,
+  peak: number,
+) {
   const oscillator = context.createOscillator()
   const gain = context.createGain()
   oscillator.type = 'sine'
   oscillator.frequency.setValueAtTime(frequency, start)
   gain.gain.setValueAtTime(0.0001, start)
-  gain.gain.exponentialRampToValueAtTime(0.12, start + 0.015)
+  gain.gain.exponentialRampToValueAtTime(peak, start + 0.02)
   gain.gain.exponentialRampToValueAtTime(0.0001, start + duration)
   oscillator.connect(gain)
   gain.connect(context.destination)
@@ -76,16 +117,20 @@ function chimeSegment(context: AudioContext, frequency: number, start: number, d
   oscillator.stop(start + duration)
 }
 
-export async function playReminderChime(kind: 'soft' | 'urgent'): Promise<void> {
+export async function playReminderSound(
+  kind: ReminderSoundKind,
+  volumePercent = 70,
+): Promise<void> {
   try {
     audioContext ??= new AudioContext()
     if (audioContext.state === 'suspended') await audioContext.resume()
     const now = audioContext.currentTime
-    if (kind === 'soft') {
-      chimeSegment(audioContext, 660, now, 0.16)
-    } else {
-      chimeSegment(audioContext, 880, now, 0.11)
-      chimeSegment(audioContext, 880, now + 0.16, 0.11)
+    const volume = Math.max(0, Math.min(100, Number(volumePercent) || 0)) / 100
+    for (const step of SOUND_PATTERNS[kind].steps) {
+      const peak = volume * 0.26 * step.strength
+      if (peak > 0.0001) {
+        chimeSegment(audioContext, step.frequency, now + step.start, step.duration, peak)
+      }
     }
   } catch {
     // Browsers may block audio until the user interacts; reminders must keep working silently.

@@ -2,7 +2,7 @@
   import { onMount } from 'svelte'
   import { listFinished, taskDetail, deleteTask, deleteTasks, retryDidaSync, type Task, type TaskDetail, type DidaSyncError } from '../lib/api'
   import { exportTaskDetail, exportTaskDetails } from '../lib/taskExport'
-  import { historyTimeline, wallClockSeconds, segmentSeconds, durationPercent } from '../lib/history'
+  import { historyTimeline, taskLocalDay, wallClockSeconds, segmentSeconds, durationPercent } from '../lib/history'
   import { fmtHMS } from '../lib/format'
   import TimelineBar from './TimelineBar.svelte'
 
@@ -20,6 +20,8 @@
   let selectedIds: string[] = []
   let confirmBatchDelete = false
   let exporting = false
+  let exportFrom = ''
+  let exportTo = ''
   let retryingDida = false
   const deletedIds = new Set<string>()
 
@@ -88,6 +90,14 @@
       second: '2-digit',
       hour12: false,
     })
+  }
+
+  function inExportRange(task: Task): boolean {
+    const day = taskLocalDay(task.finished_at)
+    if (!day) return false
+    if (exportFrom && day < exportFrom) return false
+    if (exportTo && day > exportTo) return false
+    return true
   }
 
   function kindLabel(kind: string): string {
@@ -238,6 +248,26 @@
     }
   }
 
+  async function exportByDates() {
+    if (exporting || deleting || !exportFrom || !exportTo) return
+    exporting = true
+    error = ''
+    try {
+      const ids = tasks.filter(inExportRange).map(task => task.id)
+      if (ids.length === 0) {
+        error = '所选日期范围内没有可导出任务'
+        return
+      }
+      const details = await Promise.all(ids.map(id => taskDetail(id)))
+      const saved = await exportTaskDetails(details)
+      if (!saved) error = '已取消导出'
+    } catch (e) {
+      error = String(e)
+    } finally {
+      exporting = false
+    }
+  }
+
   async function exportSelected() {
     if (!selected || exporting || detailLoading) return
     exporting = true
@@ -270,6 +300,26 @@
       <h2>历史任务</h2>
       <label class="batch-select"><input type="checkbox" checked={allSelected} disabled={deleting || tasks.length === 0} on:change={toggleAll} />全选</label>
     </div>
+    <div class="export-range">
+      <label>
+        <span>开始日期</span>
+        <input aria-label="导出开始日期" type="date" bind:value={exportFrom} />
+      </label>
+      <label>
+        <span>结束日期</span>
+        <input aria-label="导出结束日期" type="date" bind:value={exportTo} />
+      </label>
+      <button
+        type="button"
+        disabled={exporting || deleting || !exportFrom || !exportTo || exportFrom > exportTo}
+        on:click={exportByDates}
+      >
+        {exporting ? '导出中…' : '按日期导出'}
+      </button>
+    </div>
+    {#if exportFrom && exportTo && exportFrom > exportTo}
+      <p class="range-error">开始日期不能晚于结束日期</p>
+    {/if}
     {#if selectedIds.length > 0}
       <div class="batch-actions">
         <button disabled={deleting || exporting} on:click={exportMany}>
@@ -402,6 +452,12 @@
   .batch-select { display: inline-flex; align-items: center; gap: 3px; color: #aeb2b8; font-size: 10px; cursor: pointer; }
   .batch-actions { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 6px 10px; }
   .batch-actions button { cursor: pointer; font-size: 10px; }
+  .export-range { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 0 6px 10px; }
+  .export-range label { display: grid; gap: 2px; min-height: 0; color: #aeb2b8; font-size: 9px; }
+  .export-range input { width: 100%; min-width: 0; height: 22px; padding: 1px 3px; font-size: 10px; }
+  .export-range button { grid-column: 1 / -1; height: 22px; cursor: pointer; font-size: 10px; }
+  .export-range button:disabled { cursor: default; opacity: 0.5; }
+  .range-error { margin: -6px 6px 8px; color: #ffb2ab; font-size: 9px; }
   .day { margin: 12px 6px 5px; color: #9398a0; font-size: 10px; font-weight: 700; }
   aside button {
     position: relative;

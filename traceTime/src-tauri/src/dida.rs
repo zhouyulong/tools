@@ -9,6 +9,7 @@ pub const DEFAULT_DIDA_CLI_PATH: &str = "dida";
 pub const DIDA_SYNC_ENABLED_KEY: &str = "dida_sync_enabled";
 pub const DIDA_CLI_PATH_KEY: &str = "dida_cli_path";
 pub const DIDA_USERNAME_KEY: &str = "dida_username";
+pub const DIDA_HELP_URL: &str = "https://help.dida365.com/articles/7464976698707017728";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -180,6 +181,16 @@ pub struct DidaIgnoredTaskDto {
     pub ignored_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DidaCliStatusDto {
+    pub installed: bool,
+    pub logged_in: bool,
+    pub cli_path: String,
+    pub message: String,
+    pub help_url: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RawCandidate {
     pub(crate) project_id: String,
@@ -302,6 +313,83 @@ pub(crate) fn search_command_args(
         args.push(validate_date(to)?);
     }
     Ok(args)
+}
+
+fn mentions_login_problem(raw: &str) -> bool {
+    let normalized = raw.to_lowercase();
+    [
+        "not logged in",
+        "please login",
+        "unauthorized",
+        "login required",
+        "401",
+    ]
+    .iter()
+    .any(|marker| normalized.contains(marker))
+}
+
+fn display_message(raw: &str, fallback: &str) -> String {
+    let message = raw
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or(fallback);
+    message.chars().take(300).collect()
+}
+
+/// Checks the configured executable and its login state without a shell.
+/// `auth status` success is considered logged in unless its output explicitly
+/// reports a login problem; other non-missing failures mean "found but unknown".
+pub fn check_cli_status(cli_path: &str, runner: &dyn DidaRunner) -> DidaCliStatusDto {
+    let cli_path = cli_path.trim();
+    if cli_path.is_empty() {
+        return DidaCliStatusDto {
+            installed: false,
+            logged_in: false,
+            cli_path: DEFAULT_DIDA_CLI_PATH.to_string(),
+            message: "CLI 路径为空".into(),
+            help_url: DIDA_HELP_URL.into(),
+        };
+    }
+
+    let result = runner.run(cli_path, &["auth".into(), "status".into()]);
+    match result {
+        Ok(output) if mentions_login_problem(&output) => DidaCliStatusDto {
+            installed: true,
+            logged_in: false,
+            cli_path: cli_path.to_string(),
+            message: display_message(&output, "DIDA CLI 未登录"),
+            help_url: DIDA_HELP_URL.into(),
+        },
+        Ok(output) => DidaCliStatusDto {
+            installed: true,
+            logged_in: true,
+            cli_path: cli_path.to_string(),
+            message: display_message(&output, "已找到 DIDA CLI，登录状态正常"),
+            help_url: DIDA_HELP_URL.into(),
+        },
+        Err(DidaError::NotLoggedIn { message }) => DidaCliStatusDto {
+            installed: true,
+            logged_in: false,
+            cli_path: cli_path.to_string(),
+            message: display_message(&message, "DIDA CLI 未登录"),
+            help_url: DIDA_HELP_URL.into(),
+        },
+        Err(DidaError::CliMissing { message }) => DidaCliStatusDto {
+            installed: false,
+            logged_in: false,
+            cli_path: cli_path.to_string(),
+            message: display_message(&message, "未找到 DIDA CLI"),
+            help_url: DIDA_HELP_URL.into(),
+        },
+        Err(error) => DidaCliStatusDto {
+            installed: true,
+            logged_in: false,
+            cli_path: cli_path.to_string(),
+            message: display_message(error.message(), "已找到 CLI，但无法确认登录状态"),
+            help_url: DIDA_HELP_URL.into(),
+        },
+    }
 }
 
 fn validate_date(value: &str) -> Result<String, DidaError> {
@@ -617,5 +705,44 @@ mod tests {
             classify_cli_failure("network unreachable"),
             DidaError::Network { .. }
         ));
+    }
+
+    struct StatusRunner(Result<String, DidaError>);
+
+    impl DidaRunner for StatusRunner {
+        fn run(&self, _cli_path: &str, _args: &[String]) -> Result<String, DidaError> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn cli_status_reports_installed_and_login_state() {
+        let status = check_cli_status("/opt/dida", &StatusRunner(Ok("logged in".into())));
+        assert!(status.installed);
+        assert!(status.logged_in);
+        assert_eq!(status.cli_path, "/opt/dida");
+
+        let status = check_cli_status("/opt/dida", &StatusRunner(Ok("not logged in".into())));
+        assert!(status.installed);
+        assert!(!status.logged_in);
+
+        let status = check_cli_status(
+            "missing",
+            &StatusRunner(Err(DidaError::CliMissing {
+                message: "missing".into(),
+            })),
+        );
+        assert!(!status.installed);
+        assert!(!status.logged_in);
+
+        let status = check_cli_status(
+            "/opt/dida",
+            &StatusRunner(Err(DidaError::Network {
+                message: "network unreachable".into(),
+            })),
+        );
+        assert!(status.installed);
+        assert!(!status.logged_in);
+        assert_eq!(status.message, "network unreachable");
     }
 }

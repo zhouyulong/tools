@@ -1,10 +1,12 @@
 use crate::dida::{
     DEFAULT_DIDA_CLI_PATH, DIDA_CLI_PATH_KEY, DIDA_SYNC_ENABLED_KEY, DIDA_USERNAME_KEY,
-    DidaCandidateDto, DidaError, DidaIgnoredTaskDto,
+    DidaCandidateDto, DidaCliStatusDto, DidaError, DidaIgnoredTaskDto,
 };
 use crate::reminder::{
-    DueReminder, OVERDUE_INTERVAL_KEY, ReminderCheckDto, ReminderConfig, ReminderConfigDto,
-    ReminderLevel, due_reminders, load_overdue_interval, parse_overdue_interval,
+    DUE_SOUND_KIND_KEY, DueReminder, NEAR_SOUND_KIND_KEY, OVERDUE_INTERVAL_KEY,
+    OVERDUE_SOUND_KIND_KEY, REMINDER_VOLUME_KEY, ReminderCheckDto, ReminderConfig,
+    ReminderConfigDto, ReminderLevel, WARN_SOUND_KIND_KEY, due_reminders, load_overdue_interval,
+    parse_overdue_interval, parse_reminder_sound_kind, parse_reminder_volume,
 };
 use crate::store::{OVERDUE_UPGRADE_CUTOFF_KEY, RECOVERY_SCHEDULE_MIGRATION};
 use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
@@ -949,6 +951,17 @@ impl Tracker {
         })
     }
 
+    pub fn check_dida_cli(&self, cli_path: Option<&str>) -> Result<DidaCliStatusDto, String> {
+        let path = match cli_path.map(str::trim) {
+            Some(path) if !path.is_empty() => path.to_string(),
+            _ => self.dida_cli_path()?,
+        };
+        Ok(crate::dida::check_cli_status(
+            &path,
+            self.dida_runner.as_ref(),
+        ))
+    }
+
     pub fn with_reminder_notification(
         &self,
         task_id: &str,
@@ -1243,6 +1256,20 @@ impl Tracker {
         }
         if let Some(value) = values.get(IDLE_FADE_OPACITY_KEY) {
             parse_idle_fade_opacity(value)?;
+        }
+        if let Some(value) = values.get(REMINDER_VOLUME_KEY) {
+            parse_reminder_volume(value)?;
+        }
+        for (key, parser) in [
+            (WARN_SOUND_KIND_KEY, "提前预警铃声"),
+            (NEAR_SOUND_KIND_KEY, "临近截止铃声"),
+            (DUE_SOUND_KIND_KEY, "到期铃声"),
+            (OVERDUE_SOUND_KIND_KEY, "超时铃声"),
+        ] {
+            if let Some(value) = values.get(key) {
+                parse_reminder_sound_kind(parser, value)
+                    .map_err(|_| format!("invalid reminder sound kind setting {key}: {value}"))?;
+            }
         }
         if let Some(value) = values.get(TAG_PRESETS_KEY) {
             let tags = serde_json::from_str::<Vec<String>>(value)

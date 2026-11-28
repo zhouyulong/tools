@@ -3,6 +3,14 @@ use serde::{Deserialize, Serialize};
 const DEFAULT_EST_SECONDS: i64 = 60;
 const DEFAULT_OVERDUE_INTERVAL_MINUTES: i64 = 10;
 pub const OVERDUE_INTERVAL_KEY: &str = "reminder_overdue_interval_minutes";
+pub const REMINDER_VOLUME_KEY: &str = "reminder_volume";
+pub const WARN_SOUND_KIND_KEY: &str = "reminder_warn_sound_kind";
+pub const NEAR_SOUND_KIND_KEY: &str = "reminder_near_sound_kind";
+pub const DUE_SOUND_ENABLED_KEY: &str = "reminder_due_sound_enabled";
+pub const DUE_SOUND_KIND_KEY: &str = "reminder_due_sound_kind";
+pub const OVERDUE_SOUND_ENABLED_KEY: &str = "reminder_overdue_sound_enabled";
+pub const OVERDUE_SOUND_KIND_KEY: &str = "reminder_overdue_sound_kind";
+pub const REMINDER_SOUND_KINDS: [&str; 4] = ["gentle", "clear", "prominent", "urgent"];
 
 fn valid_integer(value: &str, range: std::ops::RangeInclusive<i64>) -> Option<i64> {
     value
@@ -24,6 +32,19 @@ pub fn load_overdue_interval(value: Option<&str>) -> i64 {
     parse_overdue_interval(value).unwrap_or(DEFAULT_OVERDUE_INTERVAL_MINUTES)
 }
 
+pub fn parse_reminder_volume(value: &str) -> Result<i64, String> {
+    valid_integer(value, 0..=100)
+        .ok_or_else(|| format!("invalid integer setting {REMINDER_VOLUME_KEY}: {value}"))
+}
+
+pub fn parse_reminder_sound_kind(key: &str, value: &str) -> Result<String, String> {
+    let value = value.trim();
+    REMINDER_SOUND_KINDS
+        .contains(&value)
+        .then(|| value.to_string())
+        .ok_or_else(|| format!("invalid reminder sound kind setting {key}: {value}"))
+}
+
 #[derive(Debug, Clone)]
 pub struct ReminderConfig {
     pub reminder_enabled: bool,
@@ -39,6 +60,13 @@ pub struct ReminderConfig {
     pub warn_sound: bool,
     pub near_sound: bool,
     pub due_notify: bool,
+    pub reminder_volume: i64,
+    pub warn_sound_kind: String,
+    pub near_sound_kind: String,
+    pub due_sound_enabled: bool,
+    pub due_sound_kind: String,
+    pub overdue_sound_enabled: bool,
+    pub overdue_sound_kind: String,
     est_seconds: i64,
     overdue_interval_from_net: Option<i64>,
     overdue_upgrade_cutoff_net: Option<i64>,
@@ -60,6 +88,13 @@ impl Default for ReminderConfig {
             warn_sound: false,
             near_sound: false,
             due_notify: true,
+            reminder_volume: 70,
+            warn_sound_kind: "clear".into(),
+            near_sound_kind: "prominent".into(),
+            due_sound_enabled: true,
+            due_sound_kind: "urgent".into(),
+            overdue_sound_enabled: true,
+            overdue_sound_kind: "urgent".into(),
             est_seconds: DEFAULT_EST_SECONDS,
             overdue_interval_from_net: None,
             overdue_upgrade_cutoff_net: None,
@@ -92,6 +127,17 @@ impl ReminderConfig {
             Ok(get(key)?
                 .and_then(|value| valid_integer(&value, range))
                 .unwrap_or(default))
+        }
+
+        fn sound_kind_value(
+            get: &impl Fn(&str) -> Result<Option<String>, String>,
+            key: &str,
+            default: &str,
+        ) -> Result<String, String> {
+            match get(key)? {
+                None => Ok(default.to_string()),
+                Some(value) => parse_reminder_sound_kind(key, &value),
+            }
         }
 
         let defaults = Self::default();
@@ -130,6 +176,34 @@ impl ReminderConfig {
             warn_sound: bool_value(&get, "reminder_warn_sound", defaults.warn_sound)?,
             near_sound: bool_value(&get, "reminder_near_sound", defaults.near_sound)?,
             due_notify: bool_value(&get, "reminder_due_notify", defaults.due_notify)?,
+            reminder_volume: int_value(
+                &get,
+                REMINDER_VOLUME_KEY,
+                defaults.reminder_volume,
+                0..=100,
+            )?,
+            warn_sound_kind: sound_kind_value(
+                &get,
+                WARN_SOUND_KIND_KEY,
+                &defaults.warn_sound_kind,
+            )?,
+            near_sound_kind: sound_kind_value(
+                &get,
+                NEAR_SOUND_KIND_KEY,
+                &defaults.near_sound_kind,
+            )?,
+            due_sound_enabled: bool_value(&get, DUE_SOUND_ENABLED_KEY, defaults.due_sound_enabled)?,
+            due_sound_kind: sound_kind_value(&get, DUE_SOUND_KIND_KEY, &defaults.due_sound_kind)?,
+            overdue_sound_enabled: bool_value(
+                &get,
+                OVERDUE_SOUND_ENABLED_KEY,
+                defaults.overdue_sound_enabled,
+            )?,
+            overdue_sound_kind: sound_kind_value(
+                &get,
+                OVERDUE_SOUND_KIND_KEY,
+                &defaults.overdue_sound_kind,
+            )?,
             ..defaults
         })
     }
@@ -189,6 +263,13 @@ pub struct ReminderConfigDto {
     pub warn_sound: bool,
     pub near_sound: bool,
     pub due_notify: bool,
+    pub reminder_volume: i64,
+    pub warn_sound_kind: String,
+    pub near_sound_kind: String,
+    pub due_sound_enabled: bool,
+    pub due_sound_kind: String,
+    pub overdue_sound_enabled: bool,
+    pub overdue_sound_kind: String,
 }
 
 impl From<&ReminderConfig> for ReminderConfigDto {
@@ -207,6 +288,13 @@ impl From<&ReminderConfig> for ReminderConfigDto {
             warn_sound: config.warn_sound,
             near_sound: config.near_sound,
             due_notify: config.due_notify,
+            reminder_volume: config.reminder_volume,
+            warn_sound_kind: config.warn_sound_kind.clone(),
+            near_sound_kind: config.near_sound_kind.clone(),
+            due_sound_enabled: config.due_sound_enabled,
+            due_sound_kind: config.due_sound_kind.clone(),
+            overdue_sound_enabled: config.overdue_sound_enabled,
+            overdue_sound_kind: config.overdue_sound_kind.clone(),
         }
     }
 }
@@ -228,6 +316,7 @@ pub struct DueReminder {
     pub body: String,
     pub notify: bool,
     pub sound: bool,
+    pub sound_kind: String,
 }
 
 impl DueReminder {
@@ -271,6 +360,7 @@ pub fn due_reminders(net_seconds: i64, config: &ReminderConfig) -> Vec<DueRemind
             body: format!("已使用预计时长的 {}%", config.warn_percent),
             notify: false,
             sound: config.warn_sound,
+            sound_kind: config.warn_sound_kind.clone(),
         });
     }
     if config.near_enabled
@@ -283,6 +373,7 @@ pub fn due_reminders(net_seconds: i64, config: &ReminderConfig) -> Vec<DueRemind
             body: format!("已使用预计时长的 {}%", config.near_percent),
             notify: false,
             sound: config.near_sound,
+            sound_kind: config.near_sound_kind.clone(),
         });
     }
     if config.due_enabled && net_seconds >= due_at {
@@ -292,7 +383,8 @@ pub fn due_reminders(net_seconds: i64, config: &ReminderConfig) -> Vec<DueRemind
             title: "已达到预计时长".into(),
             body: "请尽快收尾".into(),
             notify: config.due_notify,
-            sound: false,
+            sound: config.due_sound_enabled,
+            sound_kind: config.due_sound_kind.clone(),
         });
     }
     // Overdue tasks at upgrade start a fresh interval at the saved net time.
@@ -311,7 +403,8 @@ pub fn due_reminders(net_seconds: i64, config: &ReminderConfig) -> Vec<DueRemind
             title: "任务已超时".into(),
             body: format!("已超过到期时间 {} 分钟", current_overtime / 60),
             notify: config.overdue_notify,
-            sound: false,
+            sound: config.overdue_sound_enabled,
+            sound_kind: config.overdue_sound_kind.clone(),
         });
     }
     reminders

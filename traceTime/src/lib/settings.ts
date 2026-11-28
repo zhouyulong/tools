@@ -3,15 +3,22 @@ export const REMINDER_SETTING_KEYS = [
   'reminder_warn_enabled',
   'reminder_warn_percent',
   'reminder_warn_sound',
+  'reminder_warn_sound_kind',
   'reminder_near_enabled',
   'reminder_near_percent',
   'reminder_near_sound',
+  'reminder_near_sound_kind',
   'reminder_due_enabled',
   'reminder_due_percent',
   'reminder_due_notify',
+  'reminder_due_sound_enabled',
+  'reminder_due_sound_kind',
   'reminder_overdue_enabled',
   'reminder_overdue_notify',
+  'reminder_overdue_sound_enabled',
+  'reminder_overdue_sound_kind',
   'reminder_overdue_interval_minutes',
+  'reminder_volume',
 ]
 
 export const DIDA_SETTING_KEYS = [
@@ -40,16 +47,25 @@ export const IDLE_FADE_OPACITY_MAX = 90
 export type ReminderSettingKey = typeof REMINDER_SETTING_KEYS[number]
 export type ReminderSettingValues = Record<ReminderSettingKey, string>
 export type BackgroundMode = typeof BACKGROUND_MODES[number]
+export type ReminderSoundKind = 'gentle' | 'clear' | 'prominent' | 'urgent'
+export const REMINDER_SOUND_KINDS: readonly ReminderSoundKind[] = ['gentle', 'clear', 'prominent', 'urgent']
+export const REMINDER_SOUND_LABELS: Record<ReminderSoundKind, string> = {
+  gentle: '轻柔',
+  clear: '清晰',
+  prominent: '明显',
+  urgent: '紧急',
+}
 export type SettingKey = ReminderSettingKey | typeof BACKGROUND_MODE_KEY | typeof BACKGROUND_OPACITY_KEY | typeof IDLE_FADE_OPACITY_KEY | typeof DIDA_SYNC_ENABLED_KEY | typeof DIDA_CLI_PATH_KEY | typeof DIDA_USERNAME_KEY
 export type SettingValues = ReminderSettingValues & Record<typeof BACKGROUND_MODE_KEY, BackgroundMode> & Record<typeof BACKGROUND_OPACITY_KEY, string> & Record<typeof IDLE_FADE_OPACITY_KEY, string> & Record<typeof DIDA_SYNC_ENABLED_KEY, string> & Record<typeof DIDA_CLI_PATH_KEY, string> & Record<typeof DIDA_USERNAME_KEY, string>
 
 export type SettingSpec = {
   key: ReminderSettingKey
   label: string
-  kind: 'boolean' | 'number'
+  kind: 'boolean' | 'number' | 'choice'
   default: string
   min?: number
   max?: number
+  choices?: readonly string[]
 }
 
 export const SETTINGS: readonly SettingSpec[] = [
@@ -57,15 +73,22 @@ export const SETTINGS: readonly SettingSpec[] = [
   { key: 'reminder_warn_enabled', label: '提前预警视觉提醒', kind: 'boolean', default: 'true' },
   { key: 'reminder_warn_percent', label: '提前预警百分比', kind: 'number', default: '75', min: 1, max: 1000 },
   { key: 'reminder_warn_sound', label: '提前预警声音', kind: 'boolean', default: 'false' },
+  { key: 'reminder_warn_sound_kind', label: '提前预警铃声', kind: 'choice', default: 'clear', choices: REMINDER_SOUND_KINDS },
   { key: 'reminder_near_enabled', label: '临近截止视觉提醒', kind: 'boolean', default: 'true' },
   { key: 'reminder_near_percent', label: '临近截止百分比', kind: 'number', default: '90', min: 1, max: 1000 },
   { key: 'reminder_near_sound', label: '临近截止声音', kind: 'boolean', default: 'false' },
+  { key: 'reminder_near_sound_kind', label: '临近截止铃声', kind: 'choice', default: 'prominent', choices: REMINDER_SOUND_KINDS },
   { key: 'reminder_due_enabled', label: '到期视觉提醒', kind: 'boolean', default: 'true' },
   { key: 'reminder_due_percent', label: '到期百分比', kind: 'number', default: '100', min: 1, max: 1000 },
   { key: 'reminder_due_notify', label: '到期系统通知', kind: 'boolean', default: 'true' },
+  { key: 'reminder_due_sound_enabled', label: '到期应用内声音', kind: 'boolean', default: 'true' },
+  { key: 'reminder_due_sound_kind', label: '到期铃声', kind: 'choice', default: 'urgent', choices: REMINDER_SOUND_KINDS },
   { key: 'reminder_overdue_enabled', label: '启用超时提醒', kind: 'boolean', default: 'true' },
   { key: 'reminder_overdue_notify', label: '超时系统通知', kind: 'boolean', default: 'true' },
+  { key: 'reminder_overdue_sound_enabled', label: '超时应用内声音', kind: 'boolean', default: 'true' },
+  { key: 'reminder_overdue_sound_kind', label: '超时铃声', kind: 'choice', default: 'urgent', choices: REMINDER_SOUND_KINDS },
   { key: 'reminder_overdue_interval_minutes', label: '超时重复周期', kind: 'number', default: '10', min: 1, max: 1440 },
+  { key: 'reminder_volume', label: '提醒音量', kind: 'number', default: '70', min: 0, max: 100 },
 ]
 
 const SPEC_BY_KEY = new Map(SETTINGS.map(spec => [spec.key, spec]))
@@ -120,6 +143,9 @@ function normalizeValue(spec: SettingSpec, raw: string, stored = false): string 
   if (spec.kind === 'boolean') {
     if (stored && (value === '1' || value === '0')) return String(value === '1')
     return value === 'true' || value === 'false' ? value : undefined
+  }
+  if (spec.kind === 'choice') {
+    return spec.choices!.includes(value) ? value : undefined
   }
   if (stored && !/^[+-]?\d+$/.test(value)) return undefined
   const parsed = Number(value)
