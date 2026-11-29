@@ -9,7 +9,7 @@ use crate::reminder::{
     parse_overdue_interval, parse_reminder_sound_kind, parse_reminder_volume,
 };
 use crate::store::{OVERDUE_UPGRADE_CUTOFF_KEY, RECOVERY_SCHEDULE_MIGRATION};
-use chrono::{DateTime, FixedOffset, TimeDelta, Utc};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeDelta, Utc};
 use rusqlite::{Connection, Error as SqlError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -28,6 +28,11 @@ const WIDGET_POSITION_X_KEY: &str = "widget_position_x";
 const WIDGET_POSITION_Y_KEY: &str = "widget_position_y";
 const TASK_COLUMNS: &str = "id, name, est_seconds, status, tag, COALESCE(net_seconds, 0) AS net_seconds, created_at, finished_at, reminder_muted, pending_task_id, dida_project_id, dida_task_id, dida_sync_status, dida_synced_at, dida_sync_error";
 const DEFAULT_PENDING_EST_SECONDS: i64 = 1500;
+pub(crate) type DidaDateQuery = (
+    Option<String>,
+    Option<String>,
+    Option<(NaiveDate, NaiveDate)>,
+);
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1669,6 +1674,62 @@ impl Tracker {
             .unwrap_or_else(|| DEFAULT_DIDA_CLI_PATH.to_string()))
     }
 
+    /// Expands one CLI date in both directions, then filters locally by the
+    /// requested day. The CLI compares UTC instants, so a local-day boundary can
+    /// otherwise omit tasks that belong to the selected local date.
+    pub(crate) fn expand_dida_date_query(
+        due_from: Option<&str>,
+        due_to: Option<&str>,
+    ) -> Result<DidaDateQuery, DidaError> {
+        let parse_date = |value: &str| {
+            NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| DidaError::Parse {
+                message: format!("日期格式必须是 YYYY-MM-DD: {value}"),
+            })
+        };
+        let from = due_from.map(parse_date).transpose()?;
+        let to = due_to.map(parse_date).transpose()?;
+        let expanded_from = from.and_then(|day| day.pred_opt());
+        let expanded_to = to.and_then(|day| day.succ_opt());
+        let requested = from.zip(to);
+        Ok((
+            expanded_from.map(|day| day.to_string()),
+            expanded_to.map(|day| day.to_string()),
+            requested,
+        ))
+    }
+
+    /// Converts TickTick date/time text to the user's local calendar day.
+    pub(crate) fn dida_due_local_day(value: Option<&str>) -> Option<NaiveDate> {
+        let value = value?.trim();
+        if value.len() < 10 {
+            return None;
+        }
+        let day = NaiveDate::parse_from_str(&value[..10], "%Y-%m-%d").ok()?;
+        if value.len() >= 19 {
+            let mut normalized = value.to_owned();
+            if normalized.ends_with('Z') {
+                normalized.replace_range(normalized.len() - 1.., "+00:00");
+            }
+            let bytes = normalized.as_bytes();
+            if bytes.len() >= 5
+                && matches!(bytes[bytes.len() - 5], b'+' | b'-')
+                && bytes[bytes.len() - 3].is_ascii_digit()
+                && bytes[bytes.len() - 2].is_ascii_digit()
+                && bytes[bytes.len() - 1].is_ascii_digit()
+            {
+                let insert_at = normalized.len() - 2;
+                normalized.insert(insert_at, ':');
+            }
+            if let Ok(datetime) = DateTime::parse_from_rfc3339(&normalized) {
+                return Some(datetime.with_timezone(&Local).date_naive());
+            }
+            if let Ok(naive) = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f") {
+                return Some(naive.date());
+            }
+        }
+        Some(day)
+    }
+
     /// Runs the CLI search, filters unfinished tasks by configured username or
     /// project member `self=true`, and dedupes against the ignore list, the
     /// queue, and already linked tasks.
@@ -1689,7 +1750,9 @@ impl Tracker {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
         };
-        let args = crate::dida::filter_command_args(due_from, due_to)?;
+        let (query_from, query_to, requested_days) =
+            Self::expand_dida_date_query(due_from, due_to)?;
+        let args = crate::dida::filter_command_args(query_from.as_deref(), query_to.as_deref())?;
         let raw = self.dida_runner.run(&cli_path, &args)?;
         let raw_candidates = crate::dida::parse_search_output(&raw)?;
         let mut member_self_by_project = std::collections::HashMap::<String, String>::new();
@@ -1722,12 +1785,26 @@ impl Tracker {
             else {
                 continue;
             };
+            let due_day = Self::dida_due_local_day(raw_candidate.due_date.as_deref());
+            if let Some((start_day, end_day)) = requested_days {
+                let Some(day) = due_day else {
+                    continue;
+                };
+                if day < start_day || day > end_day {
+                    continue;
+                }
+            }
+            let due_date = if requested_days.is_some() {
+                due_day.map(|day| day.to_string())
+            } else {
+                raw_candidate.due_date.clone()
+            };
             let candidate = DidaCandidateDto {
                 project_id: raw_candidate.project_id,
                 task_id: raw_candidate.task_id,
                 title: raw_candidate.title,
                 note: raw_candidate.note,
-                due_date: raw_candidate.due_date,
+                due_date,
                 assignee,
                 owner_known,
             };
@@ -3656,10 +3733,10 @@ mod tests {
     fn candidate_listing_filters_and_dedupes() {
         let runner = MockDidaRunner::scripted(vec![Ok(
             r#"{"tasks":[
-                {"id":"t1","projectId":"p1","title":"我的任务","assignee":"zhang"},
-                {"id":"t2","projectId":"p1","title":"成员任务","members":[{"username":"li","self":true}]},
-                {"id":"t3","projectId":"p1","title":"未知负责人"},
-                {"id":"t4","projectId":"p1","title":"别人的任务","assignee":"wang"}
+                {"id":"t1","projectId":"p1","title":"我的任务","assignee":"zhang","dueDate":"2026-11-29"},
+                {"id":"t2","projectId":"p1","title":"成员任务","members":[{"username":"li","self":true}],"dueDate":"2026-11-29"},
+                {"id":"t3","projectId":"p1","title":"未知负责人","dueDate":"2026-11-29"},
+                {"id":"t4","projectId":"p1","title":"别人的任务","assignee":"wang","dueDate":"2026-11-29"}
             ]}"#.to_string(),
         )]);
         let tr = dida_tracker(runner);
@@ -3673,9 +3750,9 @@ mod tests {
 
         let runner = MockDidaRunner::scripted(vec![Ok(
             r#"{"tasks":[
-                {"id":"t1","projectId":"p1","title":"我的任务","assignee":"zhang"},
-                {"id":"t2","projectId":"p1","title":"成员任务","members":[{"username":"li","self":true}]},
-                {"id":"t3","projectId":"p1","title":"未知负责人"}
+                {"id":"t1","projectId":"p1","title":"我的任务","assignee":"zhang","dueDate":"2026-11-29"},
+                {"id":"t2","projectId":"p1","title":"成员任务","members":[{"username":"li","self":true}],"dueDate":"2026-11-29"},
+                {"id":"t3","projectId":"p1","title":"未知负责人","dueDate":"2026-11-29"}
             ]}"#.to_string(),
         )]);
         let tr = Tracker::with_dida_runner(tr.conn.into_inner().unwrap(), runner);
@@ -3703,6 +3780,36 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn dida_date_queries_expand_and_filter_local_days() {
+        let (from, to, requested) =
+            Tracker::expand_dida_date_query(Some("2026-11-01"), Some("2026-11-02")).unwrap();
+        assert_eq!(from.as_deref(), Some("2026-10-31"));
+        assert_eq!(to.as_deref(), Some("2026-11-03"));
+        assert_eq!(
+            requested,
+            Some((
+                NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+                NaiveDate::from_ymd_opt(2026, 11, 2).unwrap()
+            ))
+        );
+
+        assert_eq!(
+            Tracker::dida_due_local_day(Some("2026-11-29")),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 29).unwrap())
+        );
+        // 2026-11-28 18:30 UTC is 2026-11-29 in Asia/Shanghai.
+        assert_eq!(
+            Tracker::dida_due_local_day(Some("2026-11-28T18:30:00.000Z")),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 29).unwrap())
+        );
+        assert_eq!(
+            Tracker::dida_due_local_day(Some("2026-11-29T00:30:00.000+0800")),
+            Some(NaiveDate::from_ymd_opt(2026, 11, 29).unwrap())
+        );
+        assert_eq!(Tracker::dida_due_local_day(Some("not-a-date")), None);
     }
 
     #[test]

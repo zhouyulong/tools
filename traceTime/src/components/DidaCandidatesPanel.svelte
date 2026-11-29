@@ -33,6 +33,7 @@
   let ignoring = false
   let error = ''
   let syncError: DidaSyncError | null = null
+  let syncResult = ''
 
   $: selected = candidates.filter(item => selectedKeys.includes(candidateKey(item)))
   $: filtered = candidates.filter(candidate => matchesFilter(candidate, filterText))
@@ -119,7 +120,11 @@
       candidates = result
       selectedKeys = []
       ignored = await listDidaIgnoredTasks()
+      syncResult = result.length > 0
+        ? `同步完成：${rangeText(range)} 有 ${result.length} 个候选`
+        : `同步完成：${rangeText(range)} 范围内暂无候选；可切换“不限日期”查看未安排任务`
     } catch (e) {
+      syncResult = ''
       syncError = e && typeof e === 'object' && 'kind' in e ? e as DidaSyncError : null
       error = messageFrom(e)
     } finally {
@@ -167,18 +172,21 @@
     <span class="hint">候选不进入队列，导入后才可开始</span>
   </div>
   <div class="controls">
-    <select aria-label="日期范围" bind:value={range}>
+    <select aria-label="日期范围" bind:value={range} on:change={() => (syncResult = '')}>
       {#each rangeChoices as choice}<option value={choice.value}>{choice.label}</option>{/each}
     </select>
     <button type="button" disabled={loading} on:click={sync}>{loading ? '同步中…' : '同步'}</button>
   </div>
   {#if range === 'custom'}
     <div class="controls date-controls">
-      <input aria-label="开始日期" type="date" bind:value={customFrom} />
-      <input aria-label="结束日期" type="date" bind:value={customTo} />
+      <input aria-label="开始日期" type="date" bind:value={customFrom} on:change={() => (syncResult = '')} />
+      <input aria-label="结束日期" type="date" bind:value={customTo} on:change={() => (syncResult = '')} />
     </div>
   {/if}
   <input class="filter" type="search" placeholder="按标题、备注、项目或负责人过滤" bind:value={filterText} />
+  {#if !loading && syncResult}
+    <p class="sync-status">{syncResult}</p>
+  {/if}
   {#if syncError}
     <p class="error">
       <strong>{didaErrorLabel(syncError.kind)}</strong>
@@ -210,7 +218,7 @@ dida auth login</pre>
       </div>
     {/if}
     {#if filtered.length === 0}
-      <p class="empty">{candidates.length === 0 ? '暂无候选；请先同步' : '过滤后无候选'}</p>
+      <p class="empty">{candidates.length === 0 ? '当前结果为空' : '过滤后无候选'}</p>
     {:else}
       <ul>
         {#each filtered as candidate (candidateKey(candidate))}
@@ -253,6 +261,7 @@ dida auth login</pre>
   .controls { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
   .controls select { flex: 0 0 128px; min-width: 0; }
   .controls button { flex: none; cursor: pointer; }
+  .sync-status { margin: 8px 0 0; color: #7bd88f; font-size: 10px; font-weight: 650; }
   .date-controls { grid-template-columns: 1fr 1fr; display: grid; }
   .filter { width: 100%; margin-top: 8px; }
   .install-help { margin: 8px 0 0; padding: 7px; border: 1px solid rgba(255,177,119,0.35); border-radius: 6px; color: #f3c272; background: rgba(243,194,114,0.08); font-size: 10px; }

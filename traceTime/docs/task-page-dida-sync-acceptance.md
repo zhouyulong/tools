@@ -35,6 +35,7 @@
 | DI-04 | 负责人按配置用户名或项目成员 `self=true` 判断，未知负责人有标记 | `dida::username_filter_wins_over_member_self`、`member_self_is_used_without_username_and_unknown_owner_is_flagged`、项目成员查询 |
 | DI-08 | 解析重复 `content` 字段时保留首个非空备注，避免 CLI 输出导致任务内容为空 | `dida::duplicate_empty_content_keeps_first_nonempty_note` |
 | DI-09 | CLI 失败但错误写在 stdout 时，同步界面仍显示原始错误而不是“未提供错误信息” | `dida::cli_failure_classification_detects_login_errors` |
+| DI-10 | 今天/明天/自定义按本地日历日过滤；同步完成显示范围与候选数量 | `Tracker::expand_dida_date_query`、`Tracker::dida_due_local_day`、`DidaCandidatesPanel.svelte` |
 | DI-05 | 候选只进入候选列表；导入后才进入队列 | 后端 `list_dida_candidates` 不写库；`import_dida_candidates` 才写入 |
 | DI-06 | 导入去重，避免与队列/正式任务/忽略列表重复 | `tracker::candidate_import_is_idempotent_and_respects_ignore_and_links` |
 
@@ -65,8 +66,8 @@
 | RE-03 | 完成和放弃均有二次确认，任务变更/错误后重置确认 | `WidgetRunning.svelte`；既有渲染测试 |
 | RE-04 | 铃声有四种、全局音量可调、各阶段可试听；到期/超时也支持应用内声音 | `reminder.ts`、`SettingsView.svelte`、`ReminderConfig` |
 | EX-01 | 历史任务可按日期范围导出；单天导出起止同日 | `HistoryView.svelte`、`taskLocalDay`、`tests/history.test.ts` |
-| EX-02 | 日期范围需先“确定选择”；确认后列表只显示范围内任务，自动勾选且复选框可调整；导出使用当前勾选结果 | `selectTaskIdsByDateRange`、`HistoryView.svelte`、`tests/history.test.ts` |
-| EX-04 | 取消范围后恢复全部历史任务；重新修改日期不会在确认前偷偷改变过滤范围 | `HistoryView.svelte` 确认范围状态 |
+| EX-02 | 日期范围需先“确定选择”；确认后只勾选范围内任务，历史列表仍显示全部；导出使用当前勾选结果 | `selectTaskIdsByDateRange`、`HistoryView.svelte`、`tests/history.test.ts` |
+| EX-04 | 取消选择后清空勾选；历史列表始终显示全部，不因日期选择隐藏详情列表 | `HistoryView.svelte` 选择状态 |
 | EX-03 | 历史列表宽度可拖动并持久化；日期完整显示，任务名可换行 | `HistoryView.svelte`、`HISTORY_SIDEBAR_WIDTH_KEY` |
 
 ## 设置与界面缩放

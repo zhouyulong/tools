@@ -29,9 +29,6 @@
   let exporting = false
   let exportFrom = ''
   let exportTo = ''
-  let dateRangeActive = false
-  let confirmedFrom = ''
-  let confirmedTo = ''
   let pageRoot: HTMLElement
   let sidebarWidth = DEFAULT_HISTORY_SIDEBAR_WIDTH
   let resizingSidebar = false
@@ -40,12 +37,11 @@
 
   $: timeline = historyTimeline(selected)
   $: wallSeconds = selected ? wallClockSeconds(selected.task, timeline.segments) : 0
-  $: visibleTasks = dateRangeActive ? tasks.filter(inConfirmedRange) : tasks
+  $: visibleTasks = tasks
   $: allSelected = visibleTasks.length > 0 && selectedIds.length === visibleTasks.length
   $: rangeTasks = exportFrom && exportTo && exportFrom <= exportTo ? tasks.filter(inExportRange) : []
   $: rangeTaskCount = rangeTasks.length
   $: rangeDayCount = new Set(rangeTasks.map(task => taskLocalDay(task.finished_at))).size
-  $: confirmedDayCount = new Set(visibleTasks.map(task => taskLocalDay(task.finished_at))).size
 
   function dayOf(task: Task): string {
     return taskLocalDay(task.finished_at)
@@ -118,14 +114,6 @@
     return true
   }
 
-  function inConfirmedRange(task: Task): boolean {
-    const day = taskLocalDay(task.finished_at)
-    if (!day) return false
-    if (confirmedFrom && day < confirmedFrom) return false
-    if (confirmedTo && day > confirmedTo) return false
-    return true
-  }
-
   function kindLabel(kind: string): string {
     if (kind === 'work') return '工作'
     if (kind === 'pause') return '暂停'
@@ -147,20 +135,12 @@
       return
     }
     error = ''
-    dateRangeActive = true
-    confirmedFrom = exportFrom
-    confirmedTo = exportTo
     selectedIds = ids
-    regroup()
   }
 
   function clearDateRange() {
-    dateRangeActive = false
-    confirmedFrom = ''
-    confirmedTo = ''
     selectedIds = []
     confirmBatchDelete = false
-    regroup()
   }
 
   function moveSidebarResize(event: PointerEvent) {
@@ -383,14 +363,14 @@
       >
         确定选择
       </button>
-      {#if dateRangeActive}
-        <button type="button" disabled={deleting} on:click={clearDateRange}>取消范围</button>
+      {#if selectedIds.length > 0}
+        <button type="button" disabled={deleting} on:click={clearDateRange}>取消选择</button>
       {/if}
     </div>
     {#if exportFrom && exportTo && exportFrom <= exportTo}
-      {#if dateRangeActive && rangeTaskCount > 0}
+      {#if rangeTaskCount > 0}
         <p class="selection-preview confirmed">
-          已确定选择 {confirmedFrom} 至 {confirmedTo} · {confirmedDayCount} 天；已勾选 {selectedIds.length}/{visibleTasks.length} 个任务。
+          已勾选 {selectedIds.length} 个任务 · {rangeDayCount} 天；历史列表始终显示全部。
         </p>
       {:else}
         <p class="selection-preview">
