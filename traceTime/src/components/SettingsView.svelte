@@ -10,13 +10,15 @@
     normalizeSettings,
     type BackgroundMode,
     type ReminderSettingKey,
+    REMINDER_CUSTOM_SOUND_MAX_BYTES,
+    REMINDER_CUSTOM_SOUND_MAX_SECONDS,
     REMINDER_SOUND_KINDS,
     REMINDER_SOUND_LABELS,
     type ReminderSoundKind,
     type SettingKey,
     type SettingValues,
   } from '../lib/settings'
-  import { playReminderSound } from '../lib/reminder'
+  import { playReminderSound, readReminderCustomSound } from '../lib/reminder'
 
   const backgroundChoices: { value: BackgroundMode; label: string }[] = [
     { value: 'glass', label: '毛玻璃（默认）' },
@@ -32,6 +34,9 @@
   let invalidStoredValues = false
   let settingsReadFailed = false
   let backgroundResult: BackgroundModeResult | undefined
+  let customSoundUploading = false
+  let customSoundDuration: number | null = null
+  let customSoundInput: HTMLInputElement
 
   const spec = (key: ReminderSettingKey) => SETTINGS.find(item => item.key === key)!
   let diagnosingDida = false
@@ -83,8 +88,39 @@
 
   function previewReminderSound(kind: ReminderSoundKind | string) {
     if (REMINDER_SOUND_KINDS.includes(kind as ReminderSoundKind)) {
-      void playReminderSound(kind as ReminderSoundKind, Number(values.reminder_volume))
+      void playReminderSound(
+        kind as ReminderSoundKind,
+        Number(values.reminder_volume),
+        values.reminder_custom_sound_data || undefined,
+      )
     }
+  }
+
+  async function selectCustomSound(event: Event) {
+    const input = event.currentTarget as HTMLInputElement
+    const file = input.files?.[0]
+    if (!file || customSoundUploading) return
+    customSoundUploading = true
+    errors = []
+    saved = false
+    try {
+      const sound = await readReminderCustomSound(file)
+      edit('reminder_custom_sound_data', sound.dataUrl)
+      edit('reminder_custom_sound_name', sound.name)
+      customSoundDuration = sound.durationSeconds
+    } catch (error) {
+      errors = [String(error)]
+      input.value = ''
+    } finally {
+      customSoundUploading = false
+      input.value = ''
+    }
+  }
+
+  function clearCustomSound() {
+    edit('reminder_custom_sound_data', '')
+    edit('reminder_custom_sound_name', '')
+    customSoundDuration = null
   }
 
   async function save() {
@@ -361,6 +397,30 @@ dida auth login</pre>
         {/each}
       </div>
       <p class="settings-note">每个阶段可选择铃声并试听；紧急声音更长、更明显。</p>
+      <div class="custom-sound">
+        <label class="file-row">
+          <span>自定义 MP3</span>
+          <input
+            bind:this={customSoundInput}
+            aria-label="选择自定义 MP3 铃声"
+            type="file"
+            accept=".mp3,audio/mpeg"
+            disabled={saving || customSoundUploading}
+            on:change={selectCustomSound}
+          />
+        </label>
+        <div class="custom-sound-meta">
+          {#if values.reminder_custom_sound_name}
+            <span title={values.reminder_custom_sound_name}>当前：{values.reminder_custom_sound_name}</span>
+            {#if customSoundDuration !== null}
+              <span>{customSoundDuration.toFixed(1)} 秒</span>
+            {/if}
+            <button type="button" disabled={saving || customSoundUploading} on:click={clearCustomSound}>移除</button>
+          {:else}
+            <span>未上传；≤ {REMINDER_CUSTOM_SOUND_MAX_SECONDS} 秒、≤ {Math.round(REMINDER_CUSTOM_SOUND_MAX_BYTES / 1024 / 1024)}MB</span>
+          {/if}
+        </div>
+      </div>
     </section>
 
     <section>
@@ -393,7 +453,9 @@ dida auth login</pre>
         <span>铃声</span>
         <select aria-label="提前预警铃声" disabled={saving} bind:value={values.reminder_warn_sound_kind}>
           {#each REMINDER_SOUND_KINDS as kind}
-            <option value={kind}>{REMINDER_SOUND_LABELS[kind]}</option>
+            <option value={kind} disabled={kind === 'custom' && !values.reminder_custom_sound_data}>
+              {REMINDER_SOUND_LABELS[kind]}
+            </option>
           {/each}
         </select>
       </label>
@@ -420,7 +482,9 @@ dida auth login</pre>
         <span>铃声</span>
         <select aria-label="临近截止铃声" disabled={saving} bind:value={values.reminder_near_sound_kind}>
           {#each REMINDER_SOUND_KINDS as kind}
-            <option value={kind}>{REMINDER_SOUND_LABELS[kind]}</option>
+            <option value={kind} disabled={kind === 'custom' && !values.reminder_custom_sound_data}>
+              {REMINDER_SOUND_LABELS[kind]}
+            </option>
           {/each}
         </select>
       </label>
@@ -451,7 +515,9 @@ dida auth login</pre>
         <span>铃声</span>
         <select aria-label="到期铃声" disabled={saving} bind:value={values.reminder_due_sound_kind}>
           {#each REMINDER_SOUND_KINDS as kind}
-            <option value={kind}>{REMINDER_SOUND_LABELS[kind]}</option>
+            <option value={kind} disabled={kind === 'custom' && !values.reminder_custom_sound_data}>
+              {REMINDER_SOUND_LABELS[kind]}
+            </option>
           {/each}
         </select>
       </label>
@@ -478,7 +544,9 @@ dida auth login</pre>
         <span>铃声</span>
         <select aria-label="超时铃声" disabled={saving} bind:value={values.reminder_overdue_sound_kind}>
           {#each REMINDER_SOUND_KINDS as kind}
-            <option value={kind}>{REMINDER_SOUND_LABELS[kind]}</option>
+            <option value={kind} disabled={kind === 'custom' && !values.reminder_custom_sound_data}>
+              {REMINDER_SOUND_LABELS[kind]}
+            </option>
           {/each}
         </select>
       </label>
@@ -540,6 +608,12 @@ dida auth login</pre>
   .install-help pre { margin: 5px 0; padding: 6px; overflow-x: auto; color: #e8e8ea; background: #191a1e; border-radius: 4px; white-space: pre; }
   .install-help a { color: #8ab4ff; }
   .settings-note.ok { color: #7bd88f; }
+  .custom-sound { display: grid; gap: 6px; margin-top: 9px; }
+  .file-row { display: grid; gap: 4px; color: #b9bbc2; font-size: 12px; }
+  .file-row input { width: 100%; font-size: 10px; }
+  .custom-sound-meta { display: flex; align-items: center; gap: 8px; color: #b9bbc2; font-size: 10px; }
+  .custom-sound-meta span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .custom-sound-meta button { height: 20px; padding: 0 8px; cursor: pointer; }
   .preview-button { width: 100%; height: 22px; margin-top: 7px; cursor: pointer; }
   .errors { margin: 6px 0 0; padding-left: 18px; color: #ff8177; }
   .saved { margin: 6px 0 0; color: #7bd88f; font-weight: 600; }

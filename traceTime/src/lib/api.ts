@@ -59,7 +59,7 @@ export interface Reminder {
   soundKind: ReminderSoundKind
 }
 
-export type ReminderSoundKind = 'gentle' | 'clear' | 'prominent' | 'urgent'
+export type ReminderSoundKind = 'gentle' | 'clear' | 'prominent' | 'urgent' | 'custom'
 
 export interface ReminderCheck {
   netSeconds: number

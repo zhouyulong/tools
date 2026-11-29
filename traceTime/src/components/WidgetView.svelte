@@ -19,6 +19,7 @@
   import { createReminderPulseQueue, playReminderSound, type ReminderPulse } from '../lib/reminder'
   import { createIdleFadeController } from '../lib/idleFade'
   import { createWidgetHeightObserver } from '../lib/widgetHeight'
+  import { REMINDER_CUSTOM_SOUND_DATA_KEY } from '../lib/settings'
   import {
     backgroundClass,
     DEFAULT_BACKGROUND_OPACITY,
@@ -42,6 +43,7 @@
   let measureNow: () => void = () => {}
   let widgetHeight = 0
   let reminderConfig: ReminderConfig | null = null
+  let customReminderSoundData: string | undefined
   let pulse: ReminderPulse | null = null
   const pulses = createReminderPulseQueue(next => { pulse = next })
   const idleFade = createIdleFadeController({ onFadedChange: setWidgetIdleFade })
@@ -52,6 +54,7 @@
   let stopBackgroundListener: (() => void) | undefined
   let stopIdleFadeListener: (() => void) | undefined
   let stopTaskPresetsListener: (() => void) | undefined
+  let stopReminderSoundListener: (() => void) | undefined
   let destroyed = false
 
   function resetReminderState(nextTaskId: string | null) {
@@ -76,7 +79,11 @@
         processedReminderKeys.add(key)
         pulses.enqueue(reminder)
         if (reminder.sound) {
-          void playReminderSound(reminder.soundKind, reminderConfig?.reminderVolume ?? 70)
+          void playReminderSound(
+            reminder.soundKind,
+            reminderConfig?.reminderVolume ?? 70,
+            customReminderSoundData,
+          )
         }
         if (reminder.notify) {
           void sendReminderNotification(current.id, reminder.node, reminder.level, reminder.title, reminder.body).catch(() => {})
@@ -126,6 +133,15 @@
     }
   }
 
+  async function loadReminderCustomSound() {
+    try {
+      const value = await getSetting(REMINDER_CUSTOM_SOUND_DATA_KEY)
+      customReminderSoundData = value || undefined
+    } catch {
+      // Fall back to a built-in chime.
+    }
+  }
+
   async function loadLongPauseHours() {
     try {
       const value = await getSetting('long_pause_hours')
@@ -162,6 +178,7 @@
     })
     void loadIdleFadeOpacity()
     void loadLongPauseHours()
+    void loadReminderCustomSound()
     void refreshAll()
     void loadTaskPresets().catch(() => {})
     void listen('task-presets-changed', () => {
@@ -175,6 +192,12 @@
     }).then(unlisten => {
       if (destroyed) unlisten()
       else stopIdleFadeListener = unlisten
+    }).catch(() => {})
+    void listen('reminder-custom-sound-changed', () => {
+      void loadReminderCustomSound()
+    }).then(unlisten => {
+      if (destroyed) unlisten()
+      else stopReminderSoundListener = unlisten
     }).catch(() => {})
     interval = setInterval(refreshAll, 1000)
     idleFade.bind(shell)
@@ -193,6 +216,7 @@
     stopBackgroundListener?.()
     stopIdleFadeListener?.()
     stopTaskPresetsListener?.()
+    stopReminderSoundListener?.()
     if (interval !== undefined) clearInterval(interval)
     reminderTaskId = null
     pulses.clear()

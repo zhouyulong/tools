@@ -13,7 +13,28 @@ pub const DUE_SOUND_ENABLED_KEY: &str = "reminder_due_sound_enabled";
 pub const DUE_SOUND_KIND_KEY: &str = "reminder_due_sound_kind";
 pub const OVERDUE_SOUND_ENABLED_KEY: &str = "reminder_overdue_sound_enabled";
 pub const OVERDUE_SOUND_KIND_KEY: &str = "reminder_overdue_sound_kind";
-pub const REMINDER_SOUND_KINDS: [&str; 4] = ["gentle", "clear", "prominent", "urgent"];
+pub const REMINDER_CUSTOM_SOUND_DATA_KEY: &str = "reminder_custom_sound_data";
+pub const REMINDER_CUSTOM_SOUND_NAME_KEY: &str = "reminder_custom_sound_name";
+pub const REMINDER_CUSTOM_SOUND_MAX_DATA_LENGTH: usize = 1_600_000;
+pub const REMINDER_SOUND_KINDS: [&str; 5] = ["gentle", "clear", "prominent", "urgent", "custom"];
+
+pub fn validate_reminder_custom_sound_data(value: &str) -> Result<(), String> {
+    if value.starts_with("data:audio/mpeg;base64,")
+        && value.len() <= REMINDER_CUSTOM_SOUND_MAX_DATA_LENGTH
+    {
+        Ok(())
+    } else {
+        Err("自定义 MP3 铃声无效或超过 1MB".into())
+    }
+}
+
+pub fn validate_reminder_custom_sound_name(value: &str) -> Result<(), String> {
+    if value.chars().count() <= 200 {
+        Ok(())
+    } else {
+        Err("自定义 MP3 名称不能超过 200 个字符".into())
+    }
+}
 
 fn valid_integer(value: &str, range: std::ops::RangeInclusive<i64>) -> Option<i64> {
     value
@@ -416,6 +437,20 @@ pub fn due_reminders(net_seconds: i64, config: &ReminderConfig) -> Vec<DueRemind
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_sound_data_and_name_are_validated() {
+        assert!(validate_reminder_custom_sound_data("data:audio/mpeg;base64,SGVsbG8=").is_ok());
+        assert!(validate_reminder_custom_sound_data("data:text/plain;base64,SGVsbG8=").is_err());
+        assert!(
+            validate_reminder_custom_sound_data(
+                &"x".repeat(REMINDER_CUSTOM_SOUND_MAX_DATA_LENGTH + 1)
+            )
+            .is_err()
+        );
+        assert!(validate_reminder_custom_sound_name("alert.mp3").is_ok());
+        assert!(validate_reminder_custom_sound_name(&"名".repeat(201)).is_err());
+    }
 
     #[test]
     fn default_config_maps_all_four_stages() {

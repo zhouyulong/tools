@@ -167,3 +167,40 @@ test('ui font scale defaults, normalizes, and rejects out-of-range values', asyn
   assert.equal(invalid.values.ui_font_scale, '100')
   assert.match(invalid.errors[0], /字体缩放/)
 })
+
+test('custom MP3 kind requires uploaded sound data and preserves valid uploads', async () => {
+  const { normalizeSettings } = await import('../src/lib/settings.ts')
+  const data = 'data:audio/mpeg;base64,SGVsbG8='
+  const valid = normalizeSettings({ reminder_due_sound_kind: 'custom', reminder_custom_sound_data: data })
+  assert.equal(valid.values.reminder_due_sound_kind, 'custom')
+  assert.equal(valid.values.reminder_custom_sound_data, data)
+  assert.deepEqual(valid.errors, [])
+
+  const missing = normalizeSettings({ reminder_due_sound_kind: 'custom', reminder_custom_sound_data: '' })
+  assert.equal(missing.values.reminder_due_sound_kind, 'urgent')
+  assert.equal(missing.values.reminder_custom_sound_data, '')
+})
+
+test('loading falls back custom sound stages when no custom data is stored', async () => {
+  const { loadStoredSettings } = await import('../src/lib/settings.ts')
+  const stored: Record<string, string> = {
+    reminder_warn_sound_kind: 'custom',
+    reminder_near_sound_kind: 'custom',
+    reminder_due_sound_kind: 'custom',
+    reminder_overdue_sound_kind: 'custom',
+    reminder_custom_sound_name: 'alert.mp3',
+  }
+  const { values, hasInvalidValues } = await loadStoredSettings(async key => stored[key] ?? null)
+  assert.equal(values.reminder_warn_sound_kind, 'clear')
+  assert.equal(values.reminder_near_sound_kind, 'prominent')
+  assert.equal(values.reminder_due_sound_kind, 'urgent')
+  assert.equal(values.reminder_overdue_sound_kind, 'urgent')
+  assert.equal(values.reminder_custom_sound_data, '')
+  assert.equal(hasInvalidValues, false)
+})
+
+test('invalid custom MP3 settings are rejected', async () => {
+  const { normalizeSettings } = await import('../src/lib/settings.ts')
+  const invalid = normalizeSettings({ reminder_custom_sound_data: 'data:text/plain;base64,SGVsbG8=' })
+  assert.match(invalid.errors[0], /自定义 MP3/)
+})

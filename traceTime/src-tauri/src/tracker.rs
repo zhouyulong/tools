@@ -4,9 +4,11 @@ use crate::dida::{
 };
 use crate::reminder::{
     DUE_SOUND_KIND_KEY, DueReminder, NEAR_SOUND_KIND_KEY, OVERDUE_INTERVAL_KEY,
-    OVERDUE_SOUND_KIND_KEY, REMINDER_VOLUME_KEY, ReminderCheckDto, ReminderConfig,
-    ReminderConfigDto, ReminderLevel, WARN_SOUND_KIND_KEY, due_reminders, load_overdue_interval,
-    parse_overdue_interval, parse_reminder_sound_kind, parse_reminder_volume,
+    OVERDUE_SOUND_KIND_KEY, REMINDER_CUSTOM_SOUND_DATA_KEY, REMINDER_CUSTOM_SOUND_NAME_KEY,
+    REMINDER_VOLUME_KEY, ReminderCheckDto, ReminderConfig, ReminderConfigDto, ReminderLevel,
+    WARN_SOUND_KIND_KEY, due_reminders, load_overdue_interval, parse_overdue_interval,
+    parse_reminder_sound_kind, parse_reminder_volume, validate_reminder_custom_sound_data,
+    validate_reminder_custom_sound_name,
 };
 use crate::store::{OVERDUE_UPGRADE_CUTOFF_KEY, RECOVERY_SCHEDULE_MIGRATION};
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeDelta, Utc};
@@ -1259,6 +1261,12 @@ impl Tracker {
         }
         if let Some(value) = values.get(REMINDER_VOLUME_KEY) {
             parse_reminder_volume(value)?;
+        }
+        if let Some(value) = values.get(REMINDER_CUSTOM_SOUND_DATA_KEY) {
+            validate_reminder_custom_sound_data(value)?;
+        }
+        if let Some(value) = values.get(REMINDER_CUSTOM_SOUND_NAME_KEY) {
+            validate_reminder_custom_sound_name(value)?;
         }
         for (key, parser) in [
             (WARN_SOUND_KIND_KEY, "提前预警铃声"),

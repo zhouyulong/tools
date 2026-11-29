@@ -64,7 +64,7 @@
 | RE-01 | warn/near/due/overdue 分档变色、加粗、放大且行高稳定 | `WidgetRunning.svelte` 级别样式；`tests/widget-render.test.ts` |
 | RE-02 | running/paused 动作按钮有最小宽度、间距和稳定高度 | `WidgetRunning.svelte` `.actions` 样式；`tests/widget-render.test.ts` 通过 |
 | RE-03 | 完成和放弃均有二次确认，任务变更/错误后重置确认 | `WidgetRunning.svelte`；既有渲染测试 |
-| RE-04 | 铃声有四种、全局音量可调、各阶段可试听；到期/超时也支持应用内声音 | `reminder.ts`、`SettingsView.svelte`、`ReminderConfig` |
+| RE-04 | 铃声有五种、全局音量可调、各阶段可试听；支持 ≤5 秒且 ≤1MB 的自定义 MP3；到期/超时也支持应用内声音 | `reminder.ts`、`settings.ts`、`SettingsView.svelte`、`ReminderConfig` |
 | EX-01 | 历史任务可按日期范围导出；单天导出起止同日 | `HistoryView.svelte`、`taskLocalDay`、`tests/history.test.ts` |
 | EX-02 | 日期范围需先“确定选择”；确认后只勾选范围内任务，历史列表仍显示全部；导出使用当前勾选结果 | `selectTaskIdsByDateRange`、`HistoryView.svelte`、`tests/history.test.ts` |
 | EX-04 | 取消选择后清空勾选；历史列表始终显示全部，不因日期选择隐藏详情列表 | `HistoryView.svelte` 选择状态 |

@@ -19,6 +19,8 @@ export const REMINDER_SETTING_KEYS = [
   'reminder_overdue_sound_kind',
   'reminder_overdue_interval_minutes',
   'reminder_volume',
+  'reminder_custom_sound_data',
+  'reminder_custom_sound_name',
   'ui_font_scale',
 ]
 
@@ -74,13 +76,30 @@ export function normalizeUiFontScale(value: unknown): number {
 export type ReminderSettingKey = typeof REMINDER_SETTING_KEYS[number]
 export type ReminderSettingValues = Record<ReminderSettingKey, string>
 export type BackgroundMode = typeof BACKGROUND_MODES[number]
-export type ReminderSoundKind = 'gentle' | 'clear' | 'prominent' | 'urgent'
-export const REMINDER_SOUND_KINDS: readonly ReminderSoundKind[] = ['gentle', 'clear', 'prominent', 'urgent']
+export const REMINDER_CUSTOM_SOUND_DATA_KEY = 'reminder_custom_sound_data' as const
+export const REMINDER_CUSTOM_SOUND_NAME_KEY = 'reminder_custom_sound_name' as const
+export const REMINDER_CUSTOM_SOUND_MAX_BYTES = 1024 * 1024
+export const REMINDER_CUSTOM_SOUND_MAX_SECONDS = 5
+export const REMINDER_CUSTOM_SOUND_MAX_DATA_LENGTH = 1_600_000
+
+export type ReminderSoundKind = 'gentle' | 'clear' | 'prominent' | 'urgent' | 'custom'
+export const REMINDER_SOUND_KINDS: readonly ReminderSoundKind[] = ['gentle', 'clear', 'prominent', 'urgent', 'custom']
 export const REMINDER_SOUND_LABELS: Record<ReminderSoundKind, string> = {
   gentle: '轻柔',
   clear: '清晰',
   prominent: '明显',
   urgent: '紧急',
+  custom: '自定义 MP3',
+}
+export function isReminderCustomSoundData(value: unknown): value is string {
+  return typeof value === 'string'
+    && value.startsWith('data:audio/mpeg;base64,')
+    && value.length <= REMINDER_CUSTOM_SOUND_MAX_DATA_LENGTH
+}
+
+export function normalizeReminderCustomSoundName(value: unknown): string {
+  const name = String(value ?? '').trim()
+  return name.length <= 200 ? name : ''
 }
 export type SettingKey = ReminderSettingKey | typeof BACKGROUND_MODE_KEY | typeof BACKGROUND_OPACITY_KEY | typeof IDLE_FADE_OPACITY_KEY | typeof DIDA_SYNC_ENABLED_KEY | typeof DIDA_CLI_PATH_KEY | typeof DIDA_USERNAME_KEY
 export type SettingValues = ReminderSettingValues & Record<typeof BACKGROUND_MODE_KEY, BackgroundMode> & Record<typeof BACKGROUND_OPACITY_KEY, string> & Record<typeof IDLE_FADE_OPACITY_KEY, string> & Record<typeof DIDA_SYNC_ENABLED_KEY, string> & Record<typeof DIDA_CLI_PATH_KEY, string> & Record<typeof DIDA_USERNAME_KEY, string>
@@ -88,7 +107,7 @@ export type SettingValues = ReminderSettingValues & Record<typeof BACKGROUND_MOD
 export type SettingSpec = {
   key: ReminderSettingKey
   label: string
-  kind: 'boolean' | 'number' | 'choice'
+  kind: 'boolean' | 'number' | 'choice' | 'text' | 'custom-sound-data'
   default: string
   min?: number
   max?: number
@@ -116,6 +135,8 @@ export const SETTINGS: readonly SettingSpec[] = [
   { key: 'reminder_overdue_sound_kind', label: '超时铃声', kind: 'choice', default: 'urgent', choices: REMINDER_SOUND_KINDS },
   { key: 'reminder_overdue_interval_minutes', label: '超时重复周期', kind: 'number', default: '10', min: 1, max: 1440 },
   { key: 'reminder_volume', label: '提醒音量', kind: 'number', default: '70', min: 0, max: 100 },
+  { key: 'reminder_custom_sound_data', label: '自定义 MP3 铃声', kind: 'custom-sound-data', default: '' },
+  { key: 'reminder_custom_sound_name', label: '自定义 MP3 名称', kind: 'text', default: '', max: 200 },
   { key: 'ui_font_scale', label: '界面字体缩放', kind: 'number', default: '100', min: 80, max: 150 },
 ]
 
@@ -175,6 +196,12 @@ function normalizeValue(spec: SettingSpec, raw: string, stored = false): string 
   if (spec.kind === 'choice') {
     return spec.choices!.includes(value) ? value : undefined
   }
+  if (spec.kind === 'text') {
+    return value.length <= (spec.max ?? 200) ? value : undefined
+  }
+  if (spec.kind === 'custom-sound-data') {
+    return raw === '' || isReminderCustomSoundData(raw) ? raw : undefined
+  }
   if (stored && !/^[+-]?\d+$/.test(value)) return undefined
   const parsed = Number(value)
   return Number.isInteger(parsed) && parsed >= spec.min! && parsed <= spec.max! ? String(parsed) : undefined
@@ -224,6 +251,18 @@ export async function loadStoredSettings(get: (key: SettingKey) => Promise<strin
       else values[key] = normalized
     }
   })
+  if (values.reminder_custom_sound_data === '') {
+    for (const key of [
+      'reminder_warn_sound_kind',
+      'reminder_near_sound_kind',
+      'reminder_due_sound_kind',
+      'reminder_overdue_sound_kind',
+    ] as const) {
+      if (values[key] === 'custom') {
+        values[key] = SPEC_BY_KEY.get(key)!.default
+      }
+    }
+  }
   return { values, hasInvalidValues, readFailed }
 }
 
@@ -240,7 +279,20 @@ export function normalizeReminderSettings(
     const value = normalizeValue(spec, raw)
     if (value !== undefined) values[key] = value
     else if (spec.kind === 'boolean') errors.push(`${spec.label}必须为 true 或 false`)
+    else if (spec.kind === 'custom-sound-data') errors.push('自定义 MP3 铃声无效，请重新上传')
+    else if (spec.kind === 'text') errors.push(`${spec.label}不能超过 ${spec.max ?? 200} 个字符`)
     else errors.push(`${spec.label}必须是 ${spec.min}–${spec.max} 的整数`)
+  }
+
+  if (values.reminder_custom_sound_data === '') {
+    for (const key of [
+      'reminder_warn_sound_kind',
+      'reminder_near_sound_kind',
+      'reminder_due_sound_kind',
+      'reminder_overdue_sound_kind',
+    ] as const) {
+      if (values[key] === 'custom') values[key] = SETTINGS.find(spec => spec.key === key)!.default
+    }
   }
 
   if (errors.length === 0) {

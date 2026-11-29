@@ -1,4 +1,8 @@
 import type { Reminder, ReminderConfig } from './api'
+import {
+  REMINDER_CUSTOM_SOUND_MAX_BYTES,
+  REMINDER_CUSTOM_SOUND_MAX_SECONDS,
+} from './settings.ts'
 
 export type ReminderLevel = 'none' | Reminder['level']
 export type ReminderSoundKind = Reminder['soundKind']
@@ -64,7 +68,7 @@ export function createReminderPulseQueue(show: (pulse: ReminderPulse | null) => 
 let audioContext: AudioContext | null = null
 
 type SoundStep = { frequency: number; start: number; duration: number; strength: number }
-const SOUND_PATTERNS: Record<ReminderSoundKind, { steps: SoundStep[] }> = {
+const SOUND_PATTERNS: Partial<Record<ReminderSoundKind, { steps: SoundStep[] }>> = {
   gentle: {
     steps: [
       { frequency: 523, start: 0, duration: 0.24, strength: 0.58 },
@@ -117,16 +121,74 @@ function chimeSegment(
   oscillator.stop(start + duration)
 }
 
+export async function readReminderCustomSound(file: File): Promise<{
+  dataUrl: string
+  durationSeconds: number
+  name: string
+}> {
+  const name = file.name.trim()
+  if (!name.toLowerCase().endsWith('.mp3')) {
+    throw new Error('请选择 MP3 文件')
+  }
+  if (file.type && !file.type.startsWith('audio/mpeg')) {
+    throw new Error('请选择 MP3 格式的音频')
+  }
+  if (file.size <= 0 || file.size > REMINDER_CUSTOM_SOUND_MAX_BYTES) {
+    throw new Error('MP3 文件必须大于 0 且不超过 1MB')
+  }
+
+  const bytes = await file.arrayBuffer()
+  const context = new AudioContext()
+  try {
+    const buffer = await context.decodeAudioData(bytes.slice(0))
+    if (buffer.duration <= 0 || buffer.duration > REMINDER_CUSTOM_SOUND_MAX_SECONDS) {
+      throw new Error('MP3 铃声时长必须不超过 5 秒')
+    }
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(new Error('读取 MP3 文件失败'))
+      reader.readAsDataURL(new Blob([bytes], { type: 'audio/mpeg' }))
+    })
+    return { dataUrl, durationSeconds: buffer.duration, name }
+  } finally {
+    void context.close().catch(() => {})
+  }
+}
+
+let customAudio: HTMLAudioElement | null = null
+
+function stopCustomAudio() {
+  if (!customAudio) return
+  customAudio.pause()
+  customAudio.currentTime = 0
+  customAudio = null
+}
+
+async function playCustomSound(dataUrl: string, volumePercent: number) {
+  stopCustomAudio()
+  const audio = new Audio(dataUrl)
+  audio.volume = Math.max(0, Math.min(100, Number(volumePercent) || 0)) / 100
+  customAudio = audio
+  await audio.play()
+}
+
 export async function playReminderSound(
   kind: ReminderSoundKind,
   volumePercent = 70,
+  customSoundData?: string,
 ): Promise<void> {
   try {
+    if (kind === 'custom' && customSoundData) {
+      await playCustomSound(customSoundData, volumePercent)
+      return
+    }
     audioContext ??= new AudioContext()
     if (audioContext.state === 'suspended') await audioContext.resume()
     const now = audioContext.currentTime
     const volume = Math.max(0, Math.min(100, Number(volumePercent) || 0)) / 100
-    for (const step of SOUND_PATTERNS[kind].steps) {
+    const pattern = kind === 'custom' ? SOUND_PATTERNS.urgent! : SOUND_PATTERNS[kind]!
+    for (const step of pattern.steps) {
       const peak = volume * 0.26 * step.strength
       if (peak > 0.0001) {
         chimeSegment(audioContext, step.frequency, now + step.start, step.duration, peak)

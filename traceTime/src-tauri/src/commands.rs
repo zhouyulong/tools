@@ -97,10 +97,17 @@ pub fn set_setting(state: State<'_, Tracker>, key: String, value: String) -> R<(
 
 #[tauri::command]
 pub fn set_settings(
+    app: tauri::AppHandle,
     state: State<'_, Tracker>,
     values: std::collections::BTreeMap<String, String>,
 ) -> R<()> {
-    state.set_settings(&values)
+    state.set_settings(&values)?;
+    if values.contains_key(crate::reminder::REMINDER_CUSTOM_SOUND_DATA_KEY)
+        || values.contains_key(crate::reminder::REMINDER_CUSTOM_SOUND_NAME_KEY)
+    {
+        let _ = app.emit("reminder-custom-sound-changed", ());
+    }
+    Ok(())
 }
 
 #[tauri::command]
