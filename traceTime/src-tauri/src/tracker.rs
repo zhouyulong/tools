@@ -946,6 +946,32 @@ impl Tracker {
             reminders.push(candidate);
         }
         tx.commit().map_err(|e| e.to_string())?;
+        // Playback belongs to the process that just persisted the fired
+        // reminder; this avoids depending on widget preloading or focus.
+        #[cfg(not(test))]
+        {
+            let sound_reminders = reminders
+                .iter()
+                .filter(|reminder| reminder.sound)
+                .cloned()
+                .collect::<Vec<_>>();
+            if !sound_reminders.is_empty() {
+                let custom_sound_data =
+                    Self::get_setting_from_conn(&conn, REMINDER_CUSTOM_SOUND_DATA_KEY)?;
+                let volume = config_dto.reminder_volume;
+                std::thread::spawn(move || {
+                    for reminder in sound_reminders {
+                        if let Err(error) = crate::sound::play_reminder_sound(
+                            &reminder.sound_kind,
+                            volume as i32,
+                            custom_sound_data.as_deref(),
+                        ) {
+                            eprintln!("reminder sound failed: {error}");
+                        }
+                    }
+                });
+            }
+        }
         Ok(ReminderCheckDto {
             net_seconds,
             config: config_dto,
