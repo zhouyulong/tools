@@ -257,10 +257,14 @@ pub async fn open_history(app: tauri::AppHandle) -> R<()> {
     if let Some(window) = app.get_webview_window("history") {
         window.show().map_err(|e| e.to_string())?;
         window.set_focus().map_err(|e| e.to_string())?;
+        // Reuse can skip component mounting, and WebView focus events are not a
+        // reliable refresh signal on every platform.
+        app.emit_to("history", "history-refresh", ())
+            .map_err(|e| e.to_string())?;
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(
+    let window = WebviewWindowBuilder::new(
         &app,
         "history",
         WebviewUrl::App("index.html#history".into()),
@@ -270,8 +274,9 @@ pub async fn open_history(app: tauri::AppHandle) -> R<()> {
     .resizable(true)
     .always_on_top(true)
     .build()
-    .map(|_| ())
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    let _ = window.set_focus();
+    Ok(())
 }
 
 #[tauri::command]

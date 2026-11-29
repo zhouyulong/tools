@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { listen } from '@tauri-apps/api/event'
   import { getSetting, listFinished, setSetting, taskDetail, deleteTask, deleteTasks, retryDidaSync, type Task, type TaskDetail, type DidaSyncError } from '../lib/api'
   import { exportTaskDetail, exportTaskDetails } from '../lib/taskExport'
   import { historyDayLabel, historyTimeline, selectTaskIdsByDateRange, taskLocalDay, wallClockSeconds, segmentSeconds, durationPercent } from '../lib/history'
@@ -25,6 +26,7 @@
   let confirmDeleteId: string | null = null
   let deleting = false
   let selectedIds: string[] = []
+  let stopHistoryRefreshListener: (() => void) | undefined
   let confirmBatchDelete = false
   let exporting = false
   let exportFrom = ''
@@ -38,6 +40,7 @@
   $: timeline = historyTimeline(selected)
   $: wallSeconds = selected ? wallClockSeconds(selected.task, timeline.segments) : 0
   $: visibleTasks = tasks
+  $: groups = buildGroups(visibleTasks)
   $: allSelected = visibleTasks.length > 0 && selectedIds.length === visibleTasks.length
   $: rangeTasks = exportFrom && exportTo && exportFrom <= exportTo ? tasks.filter(inExportRange) : []
   $: rangeTaskCount = rangeTasks.length
@@ -47,14 +50,14 @@
     return taskLocalDay(task.finished_at)
   }
 
-  function regroup() {
+  function buildGroups(items: Task[]) {
     const map = new Map<string, Task[]>()
-    for (const task of visibleTasks) {
+    for (const task of items) {
       const day = dayOf(task)
       if (!map.has(day)) map.set(day, [])
       map.get(day)!.push(task)
     }
-    groups = [...map.entries()].map(([day, items]) => ({ day, items }))
+    return [...map.entries()].map(([day, groupTasks]) => ({ day, items: groupTasks }))
   }
 
   function deviation(task: Task): number {
@@ -201,7 +204,6 @@
       tasks = result.filter(task => !deletedIds.has(task.id))
       selectedIds = selectedIds.filter(id => tasks.some(task => task.id === id))
       if (selectedIds.length === 0) confirmBatchDelete = false
-      regroup()
       if (selectedId && !tasks.some(task => task.id === selectedId)) {
         selectedId = null
         selected = null
@@ -230,7 +232,6 @@
       await deleteTask(id)
       deletedIds.add(id) // A focus refresh already in flight cannot resurrect this row.
       tasks = tasks.filter(task => task.id !== id)
-      regroup()
       ++selectSeq
       selectedId = null
       selected = null
@@ -258,7 +259,6 @@
       selectedIds = []
       confirmBatchDelete = false
       tasks = tasks.filter(task => !ids.includes(task.id))
-      regroup()
       if (selectedId && ids.includes(selectedId)) {
         ++selectSeq
         selectedId = null
@@ -323,6 +323,9 @@
   onMount(() => {
     const onFocus = () => { void reload() }
     window.addEventListener('focus', onFocus)
+    void listen('history-refresh', () => { void reload() })
+      .then(unlisten => { stopHistoryRefreshListener = unlisten })
+      .catch(() => {})
     void reload()
     void getSetting(HISTORY_SIDEBAR_WIDTH_KEY)
       .then(value => { sidebarWidth = normalizeHistorySidebarWidth(value) })
@@ -330,6 +333,7 @@
     return () => {
       window.removeEventListener('focus', onFocus)
       window.removeEventListener('pointermove', moveSidebarResize)
+      stopHistoryRefreshListener?.()
       resizingSidebar = false
       ++listSeq
       ++selectSeq
