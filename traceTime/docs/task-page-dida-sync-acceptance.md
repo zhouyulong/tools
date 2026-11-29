@@ -36,6 +36,7 @@
 | DI-08 | 解析重复 `content` 字段时保留首个非空备注，避免 CLI 输出导致任务内容为空 | `dida::duplicate_empty_content_keeps_first_nonempty_note` |
 | DI-09 | CLI 失败但错误写在 stdout 时，同步界面仍显示原始错误而不是“未提供错误信息” | `dida::cli_failure_classification_detects_login_errors` |
 | DI-10 | 今天/明天/自定义使用带本地时区的 ISO 边界，按滴答截止时间过滤；UTC 截止时间换算成本地日期后导入 | `dida::local_day_bound`、`Tracker::dida_due_local_day`、`DidaCandidatesPanel.svelte` |
+| DI-11 | 裸命令先查应用 PATH，再查找 `~/.local/bin`、Homebrew 和常见系统目录；显式路径保持不变 | `dida::resolve_cli_path_with` 及对应 Rust 测试 |
 | DI-05 | 候选只进入候选列表；导入后才进入队列 | 后端 `list_dida_candidates` 不写库；`import_dida_candidates` 才写入 |
 | DI-06 | 导入去重，避免与队列/正式任务/忽略列表重复 | `tracker::candidate_import_is_idempotent_and_respects_ignore_and_links` |
 

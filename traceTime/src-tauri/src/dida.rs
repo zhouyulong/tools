@@ -1,6 +1,7 @@
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -74,9 +75,75 @@ impl SystemDidaRunner {
     }
 }
 
+fn cli_search_dirs(
+    path_var: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(path_var) = path_var {
+        dirs.extend(std::env::split_paths(path_var));
+    }
+    if let Some(home) = home {
+        dirs.push(PathBuf::from(home).join(".local/bin"));
+    }
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    dirs.push(PathBuf::from("/usr/bin"));
+    dirs.push(PathBuf::from("/bin"));
+    dirs
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn resolve_cli_path_with(
+    cli_path: &str,
+    path_var: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> String {
+    let cli_path = cli_path.trim();
+    // Absolute and relative file paths are intentional overrides; only bare
+    // names need lookup because GUI apps often get a minimal PATH.
+    if cli_path.contains('/') || cli_path.contains('\\') {
+        return cli_path.to_string();
+    }
+
+    cli_search_dirs(path_var, home)
+        .into_iter()
+        .map(|directory| directory.join(cli_path))
+        .find(|path| is_executable_file(path))
+        .and_then(|path| path.to_str().map(str::to_string))
+        .unwrap_or_else(|| cli_path.to_string())
+}
+
+pub(crate) fn resolve_cli_path(cli_path: &str) -> String {
+    resolve_cli_path_with(
+        cli_path,
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
 impl DidaRunner for SystemDidaRunner {
     fn run(&self, cli_path: &str, args: &[String]) -> Result<String, DidaError> {
-        let mut child = Command::new(cli_path)
+        let executable = resolve_cli_path(cli_path);
+        let mut child = Command::new(&executable)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -84,10 +151,12 @@ impl DidaRunner for SystemDidaRunner {
             .spawn()
             .map_err(|error| match error.kind() {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
-                    DidaError::cli_missing(format!("无法启动 DIDA CLI `{cli_path}`: {error}"))
+                    DidaError::cli_missing(format!(
+                        "无法启动 DIDA CLI `{cli_path}`: {error}；也可在设置中填完整路径，例如 /opt/homebrew/bin/dida"
+                    ))
                 }
                 _ => DidaError::Network {
-                    message: format!("无法启动 DIDA CLI `{cli_path}`: {error}"),
+                    message: format!("无法启动 DIDA CLI `{executable}`: {error}"),
                 },
             })?;
 
@@ -683,6 +752,34 @@ pub type SharedRunner = Arc<dyn DidaRunner>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn bare_cli_paths_search_path_then_common_gui_fallbacks() {
+        let root = std::env::temp_dir().join(format!("traceTime-dida-test-{}", std::process::id()));
+        let bin = root.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let executable = bin.join("dida");
+        std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            resolve_cli_path_with(
+                "dida",
+                Some("/nonexistent".as_ref()),
+                Some(root.as_os_str())
+            ),
+            executable.to_string_lossy()
+        );
+        assert_eq!(
+            resolve_cli_path_with("/custom/dida", Some("".as_ref()), None),
+            "/custom/dida"
+        );
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn parses_object_root_with_flexible_keys() {
