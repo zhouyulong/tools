@@ -93,6 +93,13 @@ fn cli_search_dirs(
     dirs
 }
 
+fn cli_search_path_var(
+    path_var: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> std::ffi::OsString {
+    std::env::join_paths(cli_search_dirs(path_var, home)).unwrap_or_default()
+}
+
 fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
@@ -143,8 +150,16 @@ pub(crate) fn resolve_cli_path(cli_path: &str) -> String {
 impl DidaRunner for SystemDidaRunner {
     fn run(&self, cli_path: &str, args: &[String]) -> Result<String, DidaError> {
         let executable = resolve_cli_path(cli_path);
+        // Node-based CLIs use `/usr/bin/env node`. GUI processes often receive
+        // a minimal PATH even when Homebrew was used to install the CLI, so
+        // give the child the same lookup list used to resolve `dida`.
+        let child_path = cli_search_path_var(
+            std::env::var_os("PATH").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        );
         let mut child = Command::new(&executable)
             .args(args)
+            .env("PATH", child_path)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -205,6 +220,11 @@ impl DidaRunner for SystemDidaRunner {
 
 fn classify_cli_failure(stderr: &str, stdout: &str) -> DidaError {
     let normalized = stderr.to_lowercase();
+    if normalized.contains("env: node:") && normalized.contains("no such file") {
+        return DidaError::cli_missing(
+            "DIDA CLI 依赖 Node.js，但应用运行环境找不到 node。请确认 Node.js 已安装，或在设置中填写完整 dida 路径",
+        );
+    }
     let login_markers = [
         "not logged in",
         "please login",
@@ -779,6 +799,16 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn child_cli_path_includes_common_gui_fallback_dirs() {
+        let path = cli_search_path_var(Some("/nonexistent".as_ref()), Some("/tmp".as_ref()));
+        let dirs = std::env::split_paths(&path).collect::<Vec<_>>();
+        assert!(dirs.contains(&PathBuf::from("/nonexistent")));
+        assert!(dirs.contains(&PathBuf::from("/tmp/.local/bin")));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
     }
 
     #[test]
