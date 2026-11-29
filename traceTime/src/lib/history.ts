@@ -104,3 +104,23 @@ export function taskLocalDay(value: string | null): string {
     year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date(timestamp))
 }
+
+export function historyDayLabel(day: string): string {
+  const date = new Date(`${day}T00:00:00`)
+  if (!Number.isFinite(date.getTime())) return day
+  const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'short' }).format(date)
+  return `${day} · ${weekday}`
+}
+
+/** Selects task IDs in an inclusive local-date range so the UI can preview the export set. */
+export function selectTaskIdsByDateRange(
+  tasks: readonly Task[],
+  from: string,
+  to: string,
+): string[] {
+  if (!from || !to || from > to) return []
+  return tasks.filter(task => {
+    const day = taskLocalDay(task.finished_at)
+    return Boolean(day) && day >= from && day <= to
+  }).map(task => task.id)
+}

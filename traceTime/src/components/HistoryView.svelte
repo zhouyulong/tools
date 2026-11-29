@@ -1,9 +1,16 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { listFinished, taskDetail, deleteTask, deleteTasks, retryDidaSync, type Task, type TaskDetail, type DidaSyncError } from '../lib/api'
+  import { getSetting, listFinished, setSetting, taskDetail, deleteTask, deleteTasks, retryDidaSync, type Task, type TaskDetail, type DidaSyncError } from '../lib/api'
   import { exportTaskDetail, exportTaskDetails } from '../lib/taskExport'
-  import { historyTimeline, taskLocalDay, wallClockSeconds, segmentSeconds, durationPercent } from '../lib/history'
+  import { historyDayLabel, historyTimeline, selectTaskIdsByDateRange, taskLocalDay, wallClockSeconds, segmentSeconds, durationPercent } from '../lib/history'
   import { fmtHMS } from '../lib/format'
+  import {
+    DEFAULT_HISTORY_SIDEBAR_WIDTH,
+    HISTORY_SIDEBAR_WIDTH_KEY,
+    HISTORY_SIDEBAR_WIDTH_MAX,
+    HISTORY_SIDEBAR_WIDTH_MIN,
+    normalizeHistorySidebarWidth,
+  } from '../lib/settings'
   import TimelineBar from './TimelineBar.svelte'
 
   let tasks: Task[] = []
@@ -22,15 +29,21 @@
   let exporting = false
   let exportFrom = ''
   let exportTo = ''
+  let pageRoot: HTMLElement
+  let sidebarWidth = DEFAULT_HISTORY_SIDEBAR_WIDTH
+  let resizingSidebar = false
   let retryingDida = false
   const deletedIds = new Set<string>()
 
   $: timeline = historyTimeline(selected)
   $: wallSeconds = selected ? wallClockSeconds(selected.task, timeline.segments) : 0
   $: allSelected = tasks.length > 0 && selectedIds.length === tasks.length
+  $: rangeTasks = exportFrom && exportTo && exportFrom <= exportTo ? tasks.filter(inExportRange) : []
+  $: rangeTaskCount = rangeTasks.length
+  $: rangeDayCount = new Set(rangeTasks.map(task => taskLocalDay(task.finished_at))).size
 
   function dayOf(task: Task): string {
-    return new Date(task.finished_at!).toLocaleDateString('zh-CN')
+    return taskLocalDay(task.finished_at)
   }
 
   function regroup() {
@@ -110,6 +123,45 @@
     const checked = (event.currentTarget as HTMLInputElement).checked
     selectedIds = checked ? tasks.map(task => task.id) : []
     confirmBatchDelete = false
+  }
+
+  function selectByDates() {
+    if (exporting || deleting) return
+    const ids = selectTaskIdsByDateRange(tasks, exportFrom, exportTo)
+    confirmBatchDelete = false
+    if (ids.length === 0) {
+      error = '所选日期范围内没有历史任务'
+      return
+    }
+    error = ''
+    selectedIds = ids
+  }
+
+  function moveSidebarResize(event: PointerEvent) {
+    if (!resizingSidebar) return
+    const left = pageRoot.getBoundingClientRect().left
+    sidebarWidth = Math.min(
+      HISTORY_SIDEBAR_WIDTH_MAX,
+      Math.max(HISTORY_SIDEBAR_WIDTH_MIN, Math.round(event.clientX - left)),
+    )
+  }
+
+  function stopSidebarResize(event: PointerEvent) {
+    if (!resizingSidebar) return
+    resizingSidebar = false
+    window.removeEventListener('pointermove', moveSidebarResize)
+    void setSetting(HISTORY_SIDEBAR_WIDTH_KEY, String(sidebarWidth)).catch(() => {
+      // Width remains effective for this session if persistence is unavailable.
+    })
+    event.preventDefault()
+  }
+
+  function startSidebarResize(event: PointerEvent) {
+    if (event.button !== 0) return
+    event.preventDefault()
+    resizingSidebar = true
+    window.addEventListener('pointermove', moveSidebarResize)
+    window.addEventListener('pointerup', stopSidebarResize, { once: true })
   }
 
   async function select(task: Task) {
@@ -248,26 +300,6 @@
     }
   }
 
-  async function exportByDates() {
-    if (exporting || deleting || !exportFrom || !exportTo) return
-    exporting = true
-    error = ''
-    try {
-      const ids = tasks.filter(inExportRange).map(task => task.id)
-      if (ids.length === 0) {
-        error = '所选日期范围内没有可导出任务'
-        return
-      }
-      const details = await Promise.all(ids.map(id => taskDetail(id)))
-      const saved = await exportTaskDetails(details)
-      if (!saved) error = '已取消导出'
-    } catch (e) {
-      error = String(e)
-    } finally {
-      exporting = false
-    }
-  }
-
   async function exportSelected() {
     if (!selected || exporting || detailLoading) return
     exporting = true
@@ -286,15 +318,24 @@
     const onFocus = () => { void reload() }
     window.addEventListener('focus', onFocus)
     void reload()
+    void getSetting(HISTORY_SIDEBAR_WIDTH_KEY)
+      .then(value => { sidebarWidth = normalizeHistorySidebarWidth(value) })
+      .catch(() => {})
     return () => {
       window.removeEventListener('focus', onFocus)
+      window.removeEventListener('pointermove', moveSidebarResize)
+      resizingSidebar = false
       ++listSeq
       ++selectSeq
     }
   })
 </script>
 
-<div class="history">
+<div
+  class="history"
+  bind:this={pageRoot}
+  style={`grid-template-columns: ${sidebarWidth}px 6px minmax(0, 1fr)`}
+>
   <aside>
     <div class="list-header">
       <h2>历史任务</h2>
@@ -312,11 +353,18 @@
       <button
         type="button"
         disabled={exporting || deleting || !exportFrom || !exportTo || exportFrom > exportTo}
-        on:click={exportByDates}
+        on:click={selectByDates}
       >
-        {exporting ? '导出中…' : '按日期导出'}
+        选中范围内任务
       </button>
     </div>
+    {#if exportFrom && exportTo && exportFrom <= exportTo}
+      <p class="selection-preview">
+        {rangeTaskCount > 0
+          ? `范围内 ${rangeTaskCount} 个任务 · ${rangeDayCount} 天`
+          : '范围内暂无历史任务'}
+      </p>
+    {/if}
     {#if exportFrom && exportTo && exportFrom > exportTo}
       <p class="range-error">开始日期不能晚于结束日期</p>
     {/if}
@@ -335,7 +383,7 @@
       <p class="empty">正在加载…</p>
     {:else}
       {#each groups as group}
-        <p class="day">{group.day}</p>
+        <p class="day">{historyDayLabel(group.day)}</p>
         {#each group.items as task}
           <button
             disabled={deleting}
@@ -371,6 +419,16 @@
       {/each}
     {/if}
   </aside>
+
+  <div
+    class="resize-handle"
+    role="separator"
+    aria-orientation="vertical"
+    aria-label="调整历史列表宽度"
+    title="拖动调整历史列表宽度"
+    class:active={resizingSidebar}
+    on:pointerdown={startSidebarResize}
+  ></div>
 
   <section>
     {#if error}<p class="error">{error}</p>{/if}
@@ -432,7 +490,6 @@
 <style>
   .history {
     display: grid;
-    grid-template-columns: 190px minmax(0, 1fr);
     height: 100%;
     min-height: 0;
     overflow: hidden;
@@ -458,7 +515,18 @@
   .export-range button { grid-column: 1 / -1; height: 22px; cursor: pointer; font-size: 10px; }
   .export-range button:disabled { cursor: default; opacity: 0.5; }
   .range-error { margin: -6px 6px 8px; color: #ffb2ab; font-size: 9px; }
-  .day { margin: 12px 6px 5px; color: #9398a0; font-size: 10px; font-weight: 700; }
+  .selection-preview { margin: -6px 6px 8px; color: #a5d7ba; font-size: 9px; }
+  .resize-handle {
+    width: 6px;
+    min-width: 6px;
+    cursor: col-resize;
+    background: transparent;
+    border-right: 1px solid rgba(255,255,255,0.08);
+    touch-action: none;
+    user-select: none;
+  }
+  .resize-handle:hover, .resize-handle.active { background: rgba(120,180,255,0.18); }
+  .day { margin: 12px 6px 5px; color: #9398a0; font-size: 10px; font-weight: 700; white-space: normal; }
   aside button {
     position: relative;
     display: flex;
@@ -498,8 +566,23 @@
   }
   .checkbox-mark.checked { border-color: #39a96b; background: #39a96b; }
   .task-line, .heading { display: flex; min-width: 0; align-items: center; gap: 6px; }
-  .task-line strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-  .task-meta { display: flex; flex-wrap: wrap; gap: 3px; width: 100%; justify-content: space-between; color: #aeb2b8; font-size: 10px; }
+  .task-line strong {
+    min-width: 0;
+    font-size: 12px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .task-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+    width: 100%;
+    justify-content: space-between;
+    color: #aeb2b8;
+    font-size: 10px;
+  }
+  .task-meta span, .task-meta em { max-width: 100%; overflow-wrap: anywhere; }
   em { color: #7fc89a; font-style: normal; }
   .over { color: #ef7b70 !important; }
   .badge { flex: none; padding: 2px 5px; border-radius: 999px; color: #f0aaa4; background: rgba(207, 87, 77, 0.2); font-size: 9px; }

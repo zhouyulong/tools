@@ -134,3 +134,22 @@ test('export date selection uses the task local calendar day', async () => {
   assert.equal(taskLocalDay(null), '')
   assert.equal(taskLocalDay('invalid'), '')
 })
+
+test('date-range selection previews task IDs instead of exporting directly', async () => {
+  const { selectTaskIdsByDateRange, historyDayLabel } = await import('../src/lib/history.ts')
+  const makeTask = (id: string, finishedAt: string) => ({
+    id, finished_at: finishedAt,
+  } as any)
+  const tasks = [
+    makeTask('a', '2026-11-26T00:30:00+08:00'),
+    makeTask('b', '2026-11-27T00:30:00+08:00'),
+    makeTask('c', '2026-11-28T00:30:00+08:00'),
+    makeTask('invalid', 'not-a-date'),
+  ]
+  assert.deepEqual(selectTaskIdsByDateRange(tasks, '2026-11-26', '2026-11-27'), ['a', 'b'])
+  assert.deepEqual(selectTaskIdsByDateRange(tasks, '2026-11-26', '2026-11-26'), ['a'])
+  assert.deepEqual(selectTaskIdsByDateRange(tasks, '', '2026-11-28'), [])
+  assert.deepEqual(selectTaskIdsByDateRange(tasks, '2026-11-28', '2026-11-26'), [])
+  assert.equal(historyDayLabel('2026-11-29'), '2026-11-29 · 周日')
+  assert.equal(historyDayLabel('bad-date'), 'bad-date')
+})

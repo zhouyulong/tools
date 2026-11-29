@@ -63,6 +63,8 @@
 | RE-03 | 完成和放弃均有二次确认，任务变更/错误后重置确认 | `WidgetRunning.svelte`；既有渲染测试 |
 | RE-04 | 铃声有四种、全局音量可调、各阶段可试听；到期/超时也支持应用内声音 | `reminder.ts`、`SettingsView.svelte`、`ReminderConfig` |
 | EX-01 | 历史任务可按日期范围导出；单天导出起止同日 | `HistoryView.svelte`、`taskLocalDay`、`tests/history.test.ts` |
+| EX-02 | 日期范围先联动复选框并显示任务/天数；确认后才通过“导出所选”导出 | `selectTaskIdsByDateRange`、`HistoryView.svelte`、`tests/history.test.ts` |
+| EX-03 | 历史列表宽度可拖动并持久化；日期完整显示，任务名可换行 | `HistoryView.svelte`、`HISTORY_SIDEBAR_WIDTH_KEY` |
 
 ## 已执行验证
 

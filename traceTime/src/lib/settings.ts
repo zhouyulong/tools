@@ -43,6 +43,19 @@ export const IDLE_FADE_OPACITY_KEY = 'idle_fade_opacity' as const
 export const DEFAULT_IDLE_FADE_OPACITY = 20
 export const IDLE_FADE_OPACITY_MIN = 10
 export const IDLE_FADE_OPACITY_MAX = 90
+export const HISTORY_SIDEBAR_WIDTH_KEY = 'history_sidebar_width'
+export const DEFAULT_HISTORY_SIDEBAR_WIDTH = 280
+export const HISTORY_SIDEBAR_WIDTH_MIN = 220
+export const HISTORY_SIDEBAR_WIDTH_MAX = 520
+
+export function normalizeHistorySidebarWidth(value: unknown): number {
+  const parsed = Number(String(value ?? '').trim())
+  return Number.isInteger(parsed)
+    && parsed >= HISTORY_SIDEBAR_WIDTH_MIN
+    && parsed <= HISTORY_SIDEBAR_WIDTH_MAX
+    ? parsed
+    : DEFAULT_HISTORY_SIDEBAR_WIDTH
+}
 
 export type ReminderSettingKey = typeof REMINDER_SETTING_KEYS[number]
 export type ReminderSettingValues = Record<ReminderSettingKey, string>
