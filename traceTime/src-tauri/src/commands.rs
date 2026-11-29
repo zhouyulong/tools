@@ -237,7 +237,7 @@ pub fn send_reminder_notification(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn play_reminder_sound(
     kind: String,
     volume_percent: i32,

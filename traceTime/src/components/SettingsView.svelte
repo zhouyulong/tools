@@ -37,6 +37,7 @@
   let customSoundUploading = false
   let customSoundDuration: number | null = null
   let customSoundInput: HTMLInputElement
+  let previewingSound = false
 
   const spec = (key: ReminderSettingKey) => SETTINGS.find(item => item.key === key)!
   let diagnosingDida = false
@@ -86,15 +87,20 @@
     }
   }
 
-  function previewReminderSound(kind: ReminderSoundKind | string) {
-    if (REMINDER_SOUND_KINDS.includes(kind as ReminderSoundKind)) {
-      playReminderSound(
+  async function previewReminderSound(kind: ReminderSoundKind | string) {
+    if (previewingSound || saving) return
+    if (!REMINDER_SOUND_KINDS.includes(kind as ReminderSoundKind)) return
+    previewingSound = true
+    try {
+      await playReminderSound(
         kind as ReminderSoundKind,
         Number(values.reminder_volume),
         values.reminder_custom_sound_data || undefined,
-      ).catch(error => {
-        errors = [String(error)]
-      })
+      )
+    } catch (error) {
+      errors = [String(error)]
+    } finally {
+      previewingSound = false
     }
   }
 
@@ -461,7 +467,7 @@ dida auth login</pre>
           {/each}
         </select>
       </label>
-      <button class="preview-button" type="button" disabled={saving} on:click={() => previewReminderSound(values.reminder_warn_sound_kind)}>
+      <button class="preview-button" type="button" disabled={saving || previewingSound} on:click={() => previewReminderSound(values.reminder_warn_sound_kind)}>
         试听第 1 档声音
       </button>
     </section>
@@ -490,7 +496,7 @@ dida auth login</pre>
           {/each}
         </select>
       </label>
-      <button class="preview-button" type="button" disabled={saving} on:click={() => previewReminderSound(values.reminder_near_sound_kind)}>
+      <button class="preview-button" type="button" disabled={saving || previewingSound} on:click={() => previewReminderSound(values.reminder_near_sound_kind)}>
         试听第 2 档声音
       </button>
     </section>
@@ -523,7 +529,7 @@ dida auth login</pre>
           {/each}
         </select>
       </label>
-      <button class="preview-button" type="button" disabled={saving} on:click={() => previewReminderSound(values.reminder_due_sound_kind)}>
+      <button class="preview-button" type="button" disabled={saving || previewingSound} on:click={() => previewReminderSound(values.reminder_due_sound_kind)}>
         试听第 3 档声音
       </button>
     </section>
@@ -556,7 +562,7 @@ dida auth login</pre>
         <span>重复周期</span>
         <span><input aria-label="超时重复周期" type="number" disabled={saving} min="1" max="1440" step="1" value={values.reminder_overdue_interval_minutes} on:input={(event) => edit('reminder_overdue_interval_minutes', event.currentTarget.value)} /> 分钟</span>
       </label>
-      <button class="preview-button" type="button" disabled={saving} on:click={() => previewReminderSound(values.reminder_overdue_sound_kind)}>
+      <button class="preview-button" type="button" disabled={saving || previewingSound} on:click={() => previewReminderSound(values.reminder_overdue_sound_kind)}>
         试听超时声音
       </button>
     </section>
