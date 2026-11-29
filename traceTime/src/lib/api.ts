@@ -197,6 +197,8 @@ export const setSetting = (key: string, value: string) =>
   invoke<void>('set_setting', { key, value })
 export const saveSettings = (values: Record<string, string>) =>
   invoke<void>('set_settings', { values })
+export const setUiFontScale = (scale: number) =>
+  invoke<number>('set_ui_font_scale', { scale: Math.round(Number(scale)) })
 export const applyBackgroundMode = (mode: BackgroundMode, opacity: number) =>
   invoke<BackgroundModeResult>('apply_background_mode', { mode, opacity: Number(opacity) })
 export const getWidgetBackgroundMode = () => invoke<BackgroundModeResult>('get_widget_background_mode')

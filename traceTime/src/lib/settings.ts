@@ -19,6 +19,7 @@ export const REMINDER_SETTING_KEYS = [
   'reminder_overdue_sound_kind',
   'reminder_overdue_interval_minutes',
   'reminder_volume',
+  'ui_font_scale',
 ]
 
 export const DIDA_SETTING_KEYS = [
@@ -47,6 +48,10 @@ export const HISTORY_SIDEBAR_WIDTH_KEY = 'history_sidebar_width'
 export const DEFAULT_HISTORY_SIDEBAR_WIDTH = 280
 export const HISTORY_SIDEBAR_WIDTH_MIN = 220
 export const HISTORY_SIDEBAR_WIDTH_MAX = 520
+export const UI_FONT_SCALE_KEY = 'ui_font_scale'
+export const DEFAULT_UI_FONT_SCALE = 100
+export const UI_FONT_SCALE_MIN = 80
+export const UI_FONT_SCALE_MAX = 150
 
 export function normalizeHistorySidebarWidth(value: unknown): number {
   const parsed = Number(String(value ?? '').trim())
@@ -55,6 +60,15 @@ export function normalizeHistorySidebarWidth(value: unknown): number {
     && parsed <= HISTORY_SIDEBAR_WIDTH_MAX
     ? parsed
     : DEFAULT_HISTORY_SIDEBAR_WIDTH
+}
+
+export function normalizeUiFontScale(value: unknown): number {
+  const parsed = Number(String(value ?? '').trim())
+  return Number.isInteger(parsed)
+    && parsed >= UI_FONT_SCALE_MIN
+    && parsed <= UI_FONT_SCALE_MAX
+    ? parsed
+    : DEFAULT_UI_FONT_SCALE
 }
 
 export type ReminderSettingKey = typeof REMINDER_SETTING_KEYS[number]
@@ -102,6 +116,7 @@ export const SETTINGS: readonly SettingSpec[] = [
   { key: 'reminder_overdue_sound_kind', label: '超时铃声', kind: 'choice', default: 'urgent', choices: REMINDER_SOUND_KINDS },
   { key: 'reminder_overdue_interval_minutes', label: '超时重复周期', kind: 'number', default: '10', min: 1, max: 1440 },
   { key: 'reminder_volume', label: '提醒音量', kind: 'number', default: '70', min: 0, max: 100 },
+  { key: 'ui_font_scale', label: '界面字体缩放', kind: 'number', default: '100', min: 80, max: 150 },
 ]
 
 const SPEC_BY_KEY = new Map(SETTINGS.map(spec => [spec.key, spec]))

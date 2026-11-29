@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -129,11 +129,11 @@ impl DidaRunner for SystemDidaRunner {
         if status.success() {
             return Ok(stdout);
         }
-        Err(classify_cli_failure(&stderr))
+        Err(classify_cli_failure(&stderr, &stdout))
     }
 }
 
-fn classify_cli_failure(stderr: &str) -> DidaError {
+fn classify_cli_failure(stderr: &str, stdout: &str) -> DidaError {
     let normalized = stderr.to_lowercase();
     let login_markers = [
         "not logged in",
@@ -150,13 +150,16 @@ fn classify_cli_failure(stderr: &str) -> DidaError {
             message: stderr.trim().to_string(),
         }
     } else {
-        DidaError::Network {
-            message: if stderr.trim().is_empty() {
-                "DIDA CLI 返回失败，且未提供错误信息".to_string()
-            } else {
-                stderr.trim().to_string()
-            },
-        }
+        let stderr = stderr.trim();
+        let stdout = stdout.trim();
+        let message = if !stderr.is_empty() {
+            stderr.to_string()
+        } else if !stdout.is_empty() {
+            stdout.to_string()
+        } else {
+            "DIDA CLI 返回失败，且未提供错误信息".to_string()
+        };
+        DidaError::Network { message }
     }
 }
 
@@ -210,57 +213,191 @@ fn text_field(value: &serde_json::Value, keys: &[&str]) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// Parses the documented `dida task search --json` shape. The root may be an
+/// Duplicate-aware JSON value used because some DIDA CLI responses repeat
+/// object keys (for example `content`) and the final duplicate may be empty.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum JsonNode {
+    Null,
+    Bool(bool),
+    Number(serde_json::Number),
+    String(String),
+    Array(Vec<JsonNode>),
+    Object(Vec<(String, JsonNode)>),
+}
+
+impl JsonNode {
+    fn as_array(&self) -> Option<&[JsonNode]> {
+        match self {
+            JsonNode::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    fn as_object(&self) -> Option<&[(String, JsonNode)]> {
+        match self {
+            JsonNode::Object(items) => Some(items),
+            _ => None,
+        }
+    }
+}
+
+struct JsonNodeVisitor;
+
+impl<'de> serde::de::Visitor<'de> for JsonNodeVisitor {
+    type Value = JsonNode;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("any JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<JsonNode, E> {
+        Ok(JsonNode::Bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<JsonNode, E> {
+        Ok(JsonNode::Number(value.into()))
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<JsonNode, E> {
+        Ok(JsonNode::Number(value.into()))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<JsonNode, E>
+    where
+        E: serde::de::Error,
+    {
+        Ok(JsonNode::Number(
+            serde_json::Number::from_f64(value)
+                .ok_or(serde::de::Error::custom("non-finite JSON number"))?,
+        ))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<JsonNode, E> {
+        Ok(JsonNode::String(value.to_owned()))
+    }
+
+    fn visit_unit<E>(self) -> Result<JsonNode, E> {
+        Ok(JsonNode::Null)
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<JsonNode, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element::<JsonNode>()? {
+            items.push(item);
+        }
+        Ok(JsonNode::Array(items))
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<JsonNode, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        let mut items = Vec::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let value = map.next_value::<JsonNode>()?;
+            items.push((key, value));
+        }
+        Ok(JsonNode::Object(items))
+    }
+}
+
+impl<'de> Deserialize<'de> for JsonNode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        deserializer.deserialize_any(JsonNodeVisitor)
+    }
+}
+
+fn scalar_text(value: &JsonNode) -> Option<String> {
+    match value {
+        JsonNode::String(value) => Some(value.trim().to_owned()).filter(|value| !value.is_empty()),
+        JsonNode::Number(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+/// Selects the first non-empty duplicate across the requested field names.
+fn node_text(value: &JsonNode, keys: &[&str]) -> Option<String> {
+    let fields = value.as_object()?;
+    keys.iter().find_map(|key| {
+        fields
+            .iter()
+            .filter(|(field, _)| field == key)
+            .find_map(|(_, value)| scalar_text(value))
+    })
+}
+
+fn nested_member_self_name(value: &JsonNode) -> Option<String> {
+    let members = value
+        .as_object()?
+        .iter()
+        .find(|(key, _)| key == "members")
+        .and_then(|(_, value)| value.as_array())?;
+    members
+        .iter()
+        .find(|member| {
+            member
+                .as_object()
+                .and_then(|fields| {
+                    fields
+                        .iter()
+                        .find(|(key, _)| key == "self")
+                        .map(|(_, value)| matches!(value, JsonNode::Bool(true)))
+                })
+                .unwrap_or(false)
+        })
+        .and_then(|member| node_text(member, &["username", "name", "userId", "id"]))
+}
+
+/// Parses the documented `dida task filter --json` shape. The root may be an
 /// array or an object that nests the array under `tasks` or `data`.
 pub(crate) fn parse_search_output(raw: &str) -> Result<Vec<RawCandidate>, DidaError> {
-    let root: serde_json::Value = serde_json::from_str(raw).map_err(|error| DidaError::Parse {
+    let root: JsonNode = serde_json::from_str(raw).map_err(|error| DidaError::Parse {
         message: error.to_string(),
     })?;
-    let items = if let Some(array) = root.as_array() {
-        array.as_slice()
-    } else if let Some(array) = root.get("tasks").and_then(|v| v.as_array()) {
-        array.as_slice()
-    } else if let Some(array) = root.get("data").and_then(|v| v.as_array()) {
-        array.as_slice()
-    } else {
-        return Err(DidaError::Parse {
-            message: "DIDA 搜索输出缺少任务数组".to_string(),
-        });
+    let items = match &root {
+        JsonNode::Array(items) => items.as_slice(),
+        JsonNode::Object(_) => root
+            .as_object()
+            .and_then(|fields| {
+                fields
+                    .iter()
+                    .find(|(key, _)| key == "tasks" || key == "data")
+                    .and_then(|(_, value)| value.as_array())
+            })
+            .ok_or(DidaError::Parse {
+                message: "DIDA 搜索输出缺少任务数组".to_string(),
+            })?,
+        _ => {
+            return Err(DidaError::Parse {
+                message: "DIDA 搜索输出缺少任务数组".to_string(),
+            });
+        }
     };
 
     let mut candidates = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
-        let project_id =
-            text_field(item, &["projectId", "project_id"]).ok_or(DidaError::Parse {
-                message: format!("第 {index} 个任务缺少 projectId"),
-            })?;
-        let task_id = text_field(item, &["id", "taskId", "task_id"]).ok_or(DidaError::Parse {
+        let project_id = node_text(item, &["projectId", "project_id"]).ok_or(DidaError::Parse {
+            message: format!("第 {index} 个任务缺少 projectId"),
+        })?;
+        let task_id = node_text(item, &["id", "taskId", "task_id"]).ok_or(DidaError::Parse {
             message: format!("第 {index} 个任务缺少 id"),
         })?;
-        let title = text_field(item, &["title", "name"]).ok_or(DidaError::Parse {
+        let title = node_text(item, &["title", "name"]).ok_or(DidaError::Parse {
             message: format!("第 {index} 个任务缺少 title"),
         })?;
-        let note = text_field(item, &["note", "content", "desc"]);
-        let due_date = text_field(
+        let note = node_text(item, &["note", "content", "desc"]);
+        let due_date = node_text(
             item,
             &["dueDate", "due_date", "due", "startDate", "start_date"],
         );
-        let assignee = text_field(item, &["assignee", "owner", "username"]);
-        let member_self_name = item
-            .get("members")
-            .and_then(|members| members.as_array())
-            .and_then(|members| {
-                members.iter().find_map(|member| {
-                    let is_self = member
-                        .get("self")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    if !is_self {
-                        return None;
-                    }
-                    text_field(member, &["username", "name", "userId", "id"])
-                })
-            });
+        let assignee = node_text(item, &["assignee", "assigneeUsername", "owner", "username"]);
+        let member_self_name = nested_member_self_name(item);
         candidates.push(RawCandidate {
             project_id,
             task_id,
@@ -293,26 +430,57 @@ pub(crate) fn owner_state(
     Some((candidate.assignee.clone(), false))
 }
 
-pub(crate) fn search_command_args(
+pub(crate) fn filter_command_args(
     due_from: Option<&str>,
     due_to: Option<&str>,
 ) -> Result<Vec<String>, DidaError> {
     let mut args = vec![
         "task".to_string(),
-        "search".to_string(),
+        "filter".to_string(),
         "--json".to_string(),
         "--status".to_string(),
         "0".to_string(),
     ];
     if let Some(from) = due_from {
-        args.push("--due-from".to_string());
+        args.push("--start-date".to_string());
         args.push(validate_date(from)?);
     }
     if let Some(to) = due_to {
-        args.push("--due-to".to_string());
+        args.push("--end-date".to_string());
         args.push(validate_date(to)?);
     }
     Ok(args)
+}
+
+pub(crate) fn project_members_args(project_id: &str) -> Vec<String> {
+    vec![
+        "project".to_string(),
+        "members".to_string(),
+        project_id.to_string(),
+        "--json".to_string(),
+    ]
+}
+
+pub(crate) fn parse_project_members_output(raw: &str) -> Option<String> {
+    let root: serde_json::Value = serde_json::from_str(raw).ok()?;
+    let members = root.as_array()?;
+    members
+        .iter()
+        .find(|member| {
+            member
+                .get("self")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        })
+        .and_then(|member| {
+            ["username", "name", "userId", "id"]
+                .iter()
+                .find_map(|key| member.get(*key))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        })
 }
 
 fn mentions_login_problem(raw: &str) -> bool {
@@ -523,6 +691,15 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_empty_content_keeps_first_nonempty_note() {
+        let raw = r#"[
+          {"projectId":"p","id":"t","title":"任务","content":"真实备注","content":"","desc":""}
+        ]"#;
+        let parsed = parse_search_output(raw).unwrap();
+        assert_eq!(parsed[0].note.as_deref(), Some("真实备注"));
+    }
+
+    #[test]
     fn parses_array_root_and_snake_case_keys() {
         let raw = r#"[{"task_id":"t-2","project_id":"p-2","title":"B"}]"#;
         let parsed = parse_search_output(raw).unwrap();
@@ -588,22 +765,47 @@ mod tests {
     }
 
     #[test]
-    fn search_args_include_only_requested_bounds() {
-        let unlimited = search_command_args(None, None).unwrap();
+    fn filter_and_member_args_match_installed_cli_contract() {
+        let unlimited = filter_command_args(None, None).unwrap();
+        assert!(unlimited.starts_with(&[
+            "task".into(),
+            "filter".into(),
+            "--json".into(),
+            "--status".into(),
+            "0".into()
+        ]));
+        let ranged = filter_command_args(Some("2026-11-01"), Some("2026-11-30")).unwrap();
+        assert!(
+            ranged
+                .windows(2)
+                .any(|pair| pair == ["--start-date".to_string(), "2026-11-01".to_string()])
+        );
+        assert!(
+            ranged
+                .windows(2)
+                .any(|pair| pair == ["--end-date".to_string(), "2026-11-30".to_string()])
+        );
         assert_eq!(
-            unlimited,
-            ["task", "search", "--json", "--status", "0"]
+            project_members_args("p1"),
+            ["project", "members", "p1", "--json"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect::<Vec<_>>()
         );
-        let ranged = search_command_args(Some("2026-11-01"), Some("2026-11-30")).unwrap();
-        assert!(ranged.contains(&"--due-from".to_string()));
-        assert!(ranged.contains(&"--due-to".to_string()));
-        assert!(matches!(
-            search_command_args(Some("2026/11/01"), None),
-            Err(DidaError::Parse { .. })
-        ));
+    }
+
+    #[test]
+    fn project_members_output_finds_self_username() {
+        let raw = r#"[
+          {"username":"other","displayName":"Other","self":false},
+          {"username":"me@example.com","displayName":"Me","self":true}
+        ]"#;
+        assert_eq!(
+            parse_project_members_output(raw).as_deref(),
+            Some("me@example.com")
+        );
+        assert_eq!(parse_project_members_output("[]"), None);
+        assert_eq!(parse_project_members_output("bad"), None);
     }
 
     #[test]
@@ -698,13 +900,17 @@ mod tests {
     #[test]
     fn cli_failure_classification_detects_login_errors() {
         assert!(matches!(
-            classify_cli_failure("error: not logged in"),
+            classify_cli_failure("error: not logged in", ""),
             DidaError::NotLoggedIn { .. }
         ));
         assert!(matches!(
-            classify_cli_failure("network unreachable"),
+            classify_cli_failure("network unreachable", ""),
             DidaError::Network { .. }
         ));
+        let DidaError::Network { message } = classify_cli_failure("", "fetch failed") else {
+            panic!("expected network error")
+        };
+        assert_eq!(message, "fetch failed");
     }
 
     struct StatusRunner(Result<String, DidaError>);

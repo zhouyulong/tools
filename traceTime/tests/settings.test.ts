@@ -145,3 +145,25 @@ test('loading preserves a valid idle fade opacity and defaults only a malformed 
   assert.equal(second.values.idle_fade_opacity, '20')
   assert.equal(second.hasInvalidValues, true)
 })
+
+test('ui font scale defaults, normalizes, and rejects out-of-range values', async () => {
+  const {
+    DEFAULT_UI_FONT_SCALE,
+    normalizeSettings,
+    normalizeUiFontScale,
+  } = await import('../src/lib/settings.ts')
+
+  assert.equal(DEFAULT_UI_FONT_SCALE, 100)
+  assert.equal(normalizeUiFontScale(undefined), 100)
+  assert.equal(normalizeUiFontScale('120'), 120)
+  assert.equal(normalizeUiFontScale('79'), 100)
+  assert.equal(normalizeUiFontScale('151'), 100)
+
+  const valid = normalizeSettings({ ui_font_scale: '150' })
+  assert.equal(valid.values.ui_font_scale, '150')
+  assert.deepEqual(valid.errors, [])
+
+  const invalid = normalizeSettings({ ui_font_scale: '80.5' })
+  assert.equal(invalid.values.ui_font_scale, '100')
+  assert.match(invalid.errors[0], /字体缩放/)
+})

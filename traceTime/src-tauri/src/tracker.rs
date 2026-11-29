@@ -1689,9 +1689,29 @@ impl Tracker {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
         };
-        let args = crate::dida::search_command_args(due_from, due_to)?;
+        let args = crate::dida::filter_command_args(due_from, due_to)?;
         let raw = self.dida_runner.run(&cli_path, &args)?;
         let raw_candidates = crate::dida::parse_search_output(&raw)?;
+        let mut member_self_by_project = std::collections::HashMap::<String, String>::new();
+        for project_id in raw_candidates
+            .iter()
+            .map(|item| item.project_id.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+        {
+            if let Ok(output) = self
+                .dida_runner
+                .run(&cli_path, &crate::dida::project_members_args(&project_id))
+                && let Some(username) = crate::dida::parse_project_members_output(&output)
+            {
+                member_self_by_project.insert(project_id, username);
+            }
+        }
+        let mut raw_candidates = raw_candidates;
+        for candidate in &mut raw_candidates {
+            if let Some(username) = member_self_by_project.get(&candidate.project_id) {
+                candidate.member_self_name = Some(username.clone());
+            }
+        }
         let conn = self.conn.lock().map_err(|_| DidaError::Network {
             message: "database lock poisoned".into(),
         })?;

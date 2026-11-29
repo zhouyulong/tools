@@ -102,6 +102,7 @@ fn main() {
             commands::get_setting,
             commands::set_setting,
             commands::set_settings,
+            commands::set_ui_font_scale,
             background::apply_background_mode,
             background::get_widget_background_mode,
             background::set_widget_idle_fade,

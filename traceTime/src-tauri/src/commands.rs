@@ -104,6 +104,18 @@ pub fn set_settings(
 }
 
 #[tauri::command]
+pub fn set_ui_font_scale(app: tauri::AppHandle, state: State<'_, Tracker>, scale: i64) -> R<i64> {
+    let value = scale.clamp(
+        crate::reminder::UI_FONT_SCALE_MIN,
+        crate::reminder::UI_FONT_SCALE_MAX,
+    );
+    state.set_setting(crate::reminder::UI_FONT_SCALE_KEY, &value.to_string())?;
+    app.emit("ui-font-scale-changed", value)
+        .map(|_| value)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn list_task_presets(state: State<'_, Tracker>) -> R<TaskPresetsDto> {
     state.task_presets()
 }

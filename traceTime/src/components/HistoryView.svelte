@@ -29,6 +29,9 @@
   let exporting = false
   let exportFrom = ''
   let exportTo = ''
+  let dateRangeActive = false
+  let confirmedFrom = ''
+  let confirmedTo = ''
   let pageRoot: HTMLElement
   let sidebarWidth = DEFAULT_HISTORY_SIDEBAR_WIDTH
   let resizingSidebar = false
@@ -37,10 +40,12 @@
 
   $: timeline = historyTimeline(selected)
   $: wallSeconds = selected ? wallClockSeconds(selected.task, timeline.segments) : 0
-  $: allSelected = tasks.length > 0 && selectedIds.length === tasks.length
+  $: visibleTasks = dateRangeActive ? tasks.filter(inConfirmedRange) : tasks
+  $: allSelected = visibleTasks.length > 0 && selectedIds.length === visibleTasks.length
   $: rangeTasks = exportFrom && exportTo && exportFrom <= exportTo ? tasks.filter(inExportRange) : []
   $: rangeTaskCount = rangeTasks.length
   $: rangeDayCount = new Set(rangeTasks.map(task => taskLocalDay(task.finished_at))).size
+  $: confirmedDayCount = new Set(visibleTasks.map(task => taskLocalDay(task.finished_at))).size
 
   function dayOf(task: Task): string {
     return taskLocalDay(task.finished_at)
@@ -48,7 +53,7 @@
 
   function regroup() {
     const map = new Map<string, Task[]>()
-    for (const task of tasks) {
+    for (const task of visibleTasks) {
       const day = dayOf(task)
       if (!map.has(day)) map.set(day, [])
       map.get(day)!.push(task)
@@ -113,6 +118,14 @@
     return true
   }
 
+  function inConfirmedRange(task: Task): boolean {
+    const day = taskLocalDay(task.finished_at)
+    if (!day) return false
+    if (confirmedFrom && day < confirmedFrom) return false
+    if (confirmedTo && day > confirmedTo) return false
+    return true
+  }
+
   function kindLabel(kind: string): string {
     if (kind === 'work') return '工作'
     if (kind === 'pause') return '暂停'
@@ -121,7 +134,7 @@
 
   function toggleAll(event: Event) {
     const checked = (event.currentTarget as HTMLInputElement).checked
-    selectedIds = checked ? tasks.map(task => task.id) : []
+    selectedIds = checked ? visibleTasks.map(task => task.id) : []
     confirmBatchDelete = false
   }
 
@@ -134,7 +147,20 @@
       return
     }
     error = ''
+    dateRangeActive = true
+    confirmedFrom = exportFrom
+    confirmedTo = exportTo
     selectedIds = ids
+    regroup()
+  }
+
+  function clearDateRange() {
+    dateRangeActive = false
+    confirmedFrom = ''
+    confirmedTo = ''
+    selectedIds = []
+    confirmBatchDelete = false
+    regroup()
   }
 
   function moveSidebarResize(event: PointerEvent) {
@@ -355,15 +381,24 @@
         disabled={exporting || deleting || !exportFrom || !exportTo || exportFrom > exportTo}
         on:click={selectByDates}
       >
-        选中范围内任务
+        确定选择
       </button>
+      {#if dateRangeActive}
+        <button type="button" disabled={deleting} on:click={clearDateRange}>取消范围</button>
+      {/if}
     </div>
     {#if exportFrom && exportTo && exportFrom <= exportTo}
-      <p class="selection-preview">
-        {rangeTaskCount > 0
-          ? `范围内 ${rangeTaskCount} 个任务 · ${rangeDayCount} 天`
-          : '范围内暂无历史任务'}
-      </p>
+      {#if dateRangeActive && rangeTaskCount > 0}
+        <p class="selection-preview confirmed">
+          已确定选择 {confirmedFrom} 至 {confirmedTo} · {confirmedDayCount} 天；已勾选 {selectedIds.length}/{visibleTasks.length} 个任务。
+        </p>
+      {:else}
+        <p class="selection-preview">
+          {rangeTaskCount > 0
+            ? `范围内有 ${rangeTaskCount} 个任务 · ${rangeDayCount} 天`
+            : '范围内暂无历史任务'}
+        </p>
+      {/if}
     {/if}
     {#if exportFrom && exportTo && exportFrom > exportTo}
       <p class="range-error">开始日期不能晚于结束日期</p>
@@ -394,7 +429,6 @@
             <input
               class="row-select"
               type="checkbox"
-              checked={selectedIds.includes(task.id)}
               value={task.id}
               bind:group={selectedIds}
               disabled={deleting}
@@ -516,6 +550,7 @@
   .export-range button:disabled { cursor: default; opacity: 0.5; }
   .range-error { margin: -6px 6px 8px; color: #ffb2ab; font-size: 9px; }
   .selection-preview { margin: -6px 6px 8px; color: #a5d7ba; font-size: 9px; }
+  .selection-preview.confirmed { color: #7bd88f; font-weight: 650; }
   .resize-handle {
     width: 6px;
     min-width: 6px;

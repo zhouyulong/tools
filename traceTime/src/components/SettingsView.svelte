@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { applyBackgroundMode, checkDidaCli, getSetting, getWidgetBackgroundMode, listDidaCandidates, saveSettings, setIdleFadeOpacity, type BackgroundModeResult, type DidaCliStatus, type DidaSyncError } from '../lib/api'
+  import { applyBackgroundMode, checkDidaCli, getSetting, getWidgetBackgroundMode, listDidaCandidates, saveSettings, setIdleFadeOpacity, setUiFontScale, type BackgroundModeResult, type DidaCliStatus, type DidaSyncError } from '../lib/api'
   import TaskPresetsSettings from './TaskPresetsSettings.svelte'
   import DidaIgnoredTasks from './DidaIgnoredTasks.svelte'
   import {
@@ -102,6 +102,7 @@
     values = normalized.values
     try {
       await saveSettings(normalized.values)
+      await setUiFontScale(Number(normalized.values.ui_font_scale))
       invalidStoredValues = false
       settingsReadFailed = false
       saved = true
@@ -307,31 +308,31 @@ dida auth login</pre>
     </section>
 
     <section>
-      <h2>提醒声音</h2>
+      <h2>界面显示</h2>
       <label class="opacity-row">
-        <span>提醒音量</span>
+        <span>字体缩放</span>
         <span class="opacity-controls">
           <input
-            aria-label="提醒音量"
+            aria-label="界面字体缩放"
             type="range"
-            min="0"
-            max="100"
-            step="1"
+            min="80"
+            max="150"
+            step="5"
             disabled={saving}
-            value={values.reminder_volume}
-            on:input={(event) => edit('reminder_volume', event.currentTarget.value)}
+            value={values.ui_font_scale}
+            on:input={(event) => edit('ui_font_scale', event.currentTarget.value)}
           />
-          <output>{values.reminder_volume}%</output>
+          <output>{values.ui_font_scale}%</output>
         </span>
       </label>
-      <div class="opacity-presets" aria-label="提醒音量快捷值">
-        {#each [30, 50, 70, 100] as preset}
-          <button type="button" disabled={saving} on:click={() => edit('reminder_volume', String(preset))}>
+      <div class="opacity-presets" aria-label="界面字体缩放快捷值">
+        {#each [80, 100, 120, 150] as preset}
+          <button type="button" disabled={saving} on:click={() => edit('ui_font_scale', String(preset))}>
             {preset}%
           </button>
         {/each}
       </div>
-      <p class="settings-note">每个阶段可选择铃声并试听；紧急声音更长、更明显。</p>
+      <p class="settings-note">保存后应用到小组件、任务页和设置页。</p>
     </section>
 
     <section>
