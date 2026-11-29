@@ -1,6 +1,4 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use tauri::AppHandle;
-
 pub fn custom_sound_bytes(data_url: &str) -> Result<Vec<u8>, String> {
     let encoded = data_url
         .strip_prefix("data:audio/mpeg;base64,")
@@ -37,21 +35,23 @@ mod tests {
 #[cfg(target_os = "macos")]
 mod native {
     use super::custom_sound_bytes;
-    use objc2::AnyThread;
-    use objc2::rc::Retained;
-    use objc2_app_kit::NSSound;
-    use objc2_foundation::{NSData, NSString};
-    use std::cell::RefCell;
-    use std::rc::Rc;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use uuid::Uuid;
 
-    fn system_sound_name(kind: &str) -> Option<&'static str> {
-        match kind {
-            "gentle" => Some("Pop"),
-            "clear" => Some("Tink"),
-            "prominent" => Some("Glass"),
-            "urgent" => Some("Funk"),
-            _ => None,
-        }
+    fn system_sound_path(kind: &str) -> Result<PathBuf, String> {
+        let file_name = match kind {
+            "gentle" => "Pop.aiff",
+            "clear" => "Tink.aiff",
+            "prominent" => "Glass.aiff",
+            "urgent" => "Funk.aiff",
+            _ => return Err(format!("不支持的提醒铃声: {kind}")),
+        };
+        let path = Path::new("/System/Library/Sounds").join(file_name);
+        path.is_file()
+            .then_some(path)
+            .ok_or_else(|| format!("系统铃声不可用: {kind}"))
     }
 
     pub fn play(
@@ -60,52 +60,60 @@ mod native {
         custom_sound_data: Option<&str>,
     ) -> Result<(), String> {
         let volume = volume_percent.clamp(0, 100) as f32 / 100.0;
-        let sound = if kind == "custom" {
+        if kind == "custom" {
             let data_url = custom_sound_data.ok_or_else(|| "自定义 MP3 铃声缺失".to_string())?;
             let bytes = custom_sound_bytes(data_url)?;
-            let data = NSData::with_bytes(&bytes);
-            NSSound::initWithData(NSSound::alloc(), &data)
-                .ok_or_else(|| "自定义 MP3 铃声无法播放".to_string())?
+            let path =
+                std::env::temp_dir().join(format!("tracetime-reminder-{}.mp3", Uuid::new_v4()));
+            let play_result = fs::write(&path, bytes)
+                .map_err(|error| format!("无法写入临时铃声: {error}"))
+                .and_then(|()| run_afplay(&path, volume));
+            let _ = fs::remove_file(&path);
+            play_result
         } else {
-            let name =
-                system_sound_name(kind).ok_or_else(|| format!("不支持的提醒铃声: {kind}"))?;
-            let name = NSString::from_str(name);
-            NSSound::soundNamed(&name).ok_or_else(|| format!("系统铃声不可用: {kind}"))?
-        };
-        sound.setVolume(volume);
-        if !sound.play() {
-            return Err("提醒铃声播放失败".into());
+            let path = system_sound_path(kind)?;
+            run_afplay(&path, volume)
+        }
+    }
+
+    fn run_afplay(path: &Path, volume: f32) -> Result<(), String> {
+        let output = Command::new("/usr/bin/afplay")
+            .arg("-v")
+            .arg(volume.to_string())
+            .arg(path)
+            .output()
+            .map_err(|error| format!("无法启动系统音频播放: {error}"))?;
+        if output.status.success() {
+            return Ok(());
         }
 
-        thread_local! {
-            static ACTIVE_SOUNDS: Rc<RefCell<Vec<Retained<NSSound>>>> = Rc::new(RefCell::new(Vec::new()));
-        }
-
-        ACTIVE_SOUNDS.with(|active| {
-            let mut active = active.borrow_mut();
-            active.retain(|item| item.isPlaying());
-            active.push(sound);
-        });
-        Ok(())
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Err(if !stderr.is_empty() {
+            format!("提醒铃声播放失败: {stderr}")
+        } else if !stdout.is_empty() {
+            format!("提醒铃声播放失败: {stdout}")
+        } else {
+            "提醒铃声播放失败".to_string()
+        })
     }
 }
 
 #[cfg(target_os = "macos")]
-pub fn play_reminder_sound_on_main_thread(
-    app: &AppHandle,
+pub fn play_reminder_sound(
     kind: &str,
     volume_percent: i32,
     custom_sound_data: Option<&str>,
 ) -> Result<(), String> {
-    let kind = kind.to_string();
-    let custom_sound_data = custom_sound_data.map(str::to_string);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    app.run_on_main_thread(move || {
-        let result = native::play(&kind, volume_percent, custom_sound_data.as_deref());
-        let _ = sender.send(result);
-    })
-    .map_err(|error| format!("无法调度提醒铃声: {error}"))?;
-    receiver
-        .recv()
-        .map_err(|_| "提醒铃声调度失败".to_string())?
+    native::play(kind, volume_percent, custom_sound_data)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn play_reminder_sound(
+    kind: &str,
+    volume_percent: i32,
+    custom_sound_data: Option<&str>,
+) -> Result<(), String> {
+    let _ = (kind, volume_percent, custom_sound_data);
+    Err("当前平台没有内置原生铃声播放".to_string())
 }

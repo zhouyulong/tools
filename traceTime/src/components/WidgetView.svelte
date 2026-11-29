@@ -79,11 +79,13 @@
         processedReminderKeys.add(key)
         pulses.enqueue(reminder)
         if (reminder.sound) {
-          void playReminderSound(
+          playReminderSound(
             reminder.soundKind,
             reminderConfig?.reminderVolume ?? 70,
             customReminderSoundData,
-          )
+          ).catch(error => {
+            console.warn('reminder sound failed:', error)
+          })
         }
         if (reminder.notify) {
           void sendReminderNotification(current.id, reminder.node, reminder.level, reminder.title, reminder.body).catch(() => {})

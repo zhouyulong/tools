@@ -88,11 +88,13 @@
 
   function previewReminderSound(kind: ReminderSoundKind | string) {
     if (REMINDER_SOUND_KINDS.includes(kind as ReminderSoundKind)) {
-      void playReminderSound(
+      playReminderSound(
         kind as ReminderSoundKind,
         Number(values.reminder_volume),
         values.reminder_custom_sound_data || undefined,
-      )
+      ).catch(error => {
+        errors = [String(error)]
+      })
     }
   }
 
@@ -436,14 +438,14 @@ dida auth login</pre>
     </section>
 
     <section>
-      <h2>75% 提前预警</h2>
+      <h2>第 1 档提醒</h2>
       <label class="switch-row">
         <span>视觉提醒</span>
         <input type="checkbox" disabled={saving} checked={values.reminder_warn_enabled === 'true'} on:change={(event) => edit('reminder_warn_enabled', String(event.currentTarget.checked))} />
       </label>
       <label class="number-row">
         <span>触发百分比</span>
-        <span><input aria-label="提前预警百分比" type="number" disabled={saving} min="1" max="1000" step="1" value={values.reminder_warn_percent} on:input={(event) => edit('reminder_warn_percent', event.currentTarget.value)} /> %</span>
+        <span><input aria-label="第 1 档触发百分比" type="number" disabled={saving} min="1" max="1000" step="1" value={values.reminder_warn_percent} on:input={(event) => edit('reminder_warn_percent', event.currentTarget.value)} /> %</span>
       </label>
       <label class="switch-row">
         <span>声音</span>
@@ -460,19 +462,19 @@ dida auth login</pre>
         </select>
       </label>
       <button class="preview-button" type="button" disabled={saving} on:click={() => previewReminderSound(values.reminder_warn_sound_kind)}>
-        试听预警声音
+        试听第 1 档声音
       </button>
     </section>
 
     <section>
-      <h2>90% 临近截止</h2>
+      <h2>第 2 档提醒</h2>
       <label class="switch-row">
         <span>视觉提醒</span>
         <input type="checkbox" disabled={saving} checked={values.reminder_near_enabled === 'true'} on:change={(event) => edit('reminder_near_enabled', String(event.currentTarget.checked))} />
       </label>
       <label class="number-row">
         <span>触发百分比</span>
-        <span><input aria-label="临近截止百分比" type="number" disabled={saving} min="1" max="1000" step="1" value={values.reminder_near_percent} on:input={(event) => edit('reminder_near_percent', event.currentTarget.value)} /> %</span>
+        <span><input aria-label="第 2 档触发百分比" type="number" disabled={saving} min="1" max="1000" step="1" value={values.reminder_near_percent} on:input={(event) => edit('reminder_near_percent', event.currentTarget.value)} /> %</span>
       </label>
       <label class="switch-row">
         <span>声音</span>
@@ -489,12 +491,12 @@ dida auth login</pre>
         </select>
       </label>
       <button class="preview-button" type="button" disabled={saving} on:click={() => previewReminderSound(values.reminder_near_sound_kind)}>
-        试听临近声音
+        试听第 2 档声音
       </button>
     </section>
 
     <section>
-      <h2>100% 到期</h2>
+      <h2>第 3 档提醒</h2>
       <label class="switch-row">
         <span>视觉提醒</span>
         <input type="checkbox" disabled={saving} checked={values.reminder_due_enabled === 'true'} on:change={(event) => edit('reminder_due_enabled', String(event.currentTarget.checked))} />
@@ -522,7 +524,7 @@ dida auth login</pre>
         </select>
       </label>
       <button class="preview-button" type="button" disabled={saving} on:click={() => previewReminderSound(values.reminder_due_sound_kind)}>
-        试听到期声音
+        试听第 3 档声音
       </button>
     </section>
 

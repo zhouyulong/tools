@@ -20,7 +20,7 @@ test('invalid numeric values surface errors without saving silently', async () =
   const { normalizeReminderSettings } = await import('../src/lib/settings.ts')
   const result = normalizeReminderSettings({ reminder_warn_percent: 'abc' })
   assert.equal(result.errors.length, 1)
-  assert.match(result.errors[0], /提前预警/)
+  assert.match(result.errors[0], /第 1 档触发百分比/)
 })
 
 test('background mode defaults, normalization, and shell classes are explicit', async () => {

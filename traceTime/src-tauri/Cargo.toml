@@ -26,10 +26,5 @@ tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 window-vibrancy = "0.8.1"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["NSSound"] }
-objc2-foundation = { version = "0.3", features = ["NSData", "NSString"] }
-
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2"
