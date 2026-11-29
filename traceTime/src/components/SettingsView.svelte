@@ -261,7 +261,7 @@
         />
       </label>
       <label class="number-row">
-        <span>用户名（指定给本人时使用）</span>
+        <span>用户名（可选兜底）</span>
         <input
           aria-label="DIDA 用户名"
           type="text"
@@ -270,7 +270,7 @@
           on:input={(event) => edit('dida_username', event.currentTarget.value)}
         />
       </label>
-      <p class="settings-note">只调用本机 DIDA CLI，不读取或保存令牌。</p>
+      <p class="settings-note">优先使用清单成员 self=true；配置用户名只在成员接口不可用时兜底。这里应填账号用户名，不是显示名；通常可留空。</p>
       <div class="dida-actions">
         <button type="button" disabled={saving || checkingDidaCli} on:click={checkDidaCliPath}>
           {checkingDidaCli ? '检测中…' : '检测 CLI'}

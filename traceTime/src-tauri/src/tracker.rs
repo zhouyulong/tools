@@ -3702,10 +3702,13 @@ mod tests {
         let candidates = tr
             .list_dida_candidates(Some("zhang"), Some("2026-11-01"), Some("2026-11-30"))
             .unwrap();
-        // Username filter wins, so member-self and unknown-owner are excluded.
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].task_id, "t1");
-        assert!(candidates[0].owner_known);
+        // Member self is authoritative; configured username only matches t1.
+        let by_id = |id: &str| candidates.iter().find(|c| c.task_id == id);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(by_id("t1").map(|c| c.owner_known), Some(true));
+        assert_eq!(by_id("t2").map(|c| c.owner_known), Some(true));
+        assert_eq!(by_id("t3"), None);
+        assert_eq!(by_id("t4"), None);
 
         let runner = MockDidaRunner::scripted(vec![Ok(
             r#"{"tasks":[

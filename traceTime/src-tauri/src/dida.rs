@@ -412,21 +412,22 @@ pub(crate) fn parse_search_output(raw: &str) -> Result<Vec<RawCandidate>, DidaEr
     Ok(candidates)
 }
 
-/// Username filter first; project member `self=true` second; otherwise the
-/// candidate is still returned but is flagged as `owner_known = false`.
+/// Project member `self=true` is authoritative; the configured username is a
+/// fallback for projects where the member query is unavailable. A display name
+/// in settings must not hide a task whose actual username differs.
 pub(crate) fn owner_state(
     candidate: &RawCandidate,
     username: Option<&str>,
 ) -> Option<(Option<String>, bool)> {
+    if let Some(member_name) = candidate.member_self_name.as_ref() {
+        return Some((Some(member_name.clone()), true));
+    }
     if let Some(username) = username.map(str::trim).filter(|v| !v.is_empty()) {
         return candidate
             .assignee
             .as_ref()
             .filter(|assignee| assignee.eq_ignore_ascii_case(username))
             .map(|assignee| (Some(assignee.clone()), true));
-    }
-    if let Some(member_name) = candidate.member_self_name.as_ref() {
-        return Some((Some(member_name.clone()), true));
     }
     Some((candidate.assignee.clone(), false))
 }
@@ -746,21 +747,23 @@ mod tests {
     }
 
     #[test]
-    fn username_filter_wins_over_member_self() {
+    fn member_self_wins_over_configured_display_name() {
         let candidate = RawCandidate {
             project_id: "p".into(),
             task_id: "t".into(),
             title: "T".into(),
             note: None,
             due_date: None,
-            assignee: Some("li".into()),
-            member_self_name: Some("li".into()),
+            assignee: Some("zhouyulong@example.com".into()),
+            member_self_name: Some("zhouyulong@example.com".into()),
         };
-        // Configured username is authoritative: a different assignee is filtered out.
-        assert_eq!(owner_state(&candidate, Some("zhang")), None);
         assert_eq!(
-            owner_state(&candidate, Some("li")),
-            Some((Some("li".into()), true))
+            owner_state(&candidate, Some("ni_ni")),
+            Some((Some("zhouyulong@example.com".into()), true))
+        );
+        assert_eq!(
+            owner_state(&candidate, Some("zhouyulong@example.com")),
+            Some((Some("zhouyulong@example.com".into()), true))
         );
     }
 

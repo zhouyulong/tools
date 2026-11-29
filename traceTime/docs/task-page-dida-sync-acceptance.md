@@ -32,7 +32,7 @@
 | DI-02 | 候选可按标题、备注、项目、任务 ID、负责人、截止日期本地过滤 | `DidaCandidatesPanel.svelte` |
 | DI-03 | CLI 未登录、缺失、超时、解析失败、网络失败显示具体错误 | `DidaError` 类型化错误；`tests/api.test.ts` 与 Rust `candidate_errors_are_typed` |
 | DI-07 | 设置可检测 CLI；缺失时显示安装/登录命令和官方帮助 | 设置页 CLI 状态；Rust `cli_status_reports_installed_and_login_state` |
-| DI-04 | 负责人按配置用户名或项目成员 `self=true` 判断，未知负责人有标记 | `dida::username_filter_wins_over_member_self`、`member_self_is_used_without_username_and_unknown_owner_is_flagged`、项目成员查询 |
+| DI-04 | 负责人优先按项目成员 `self=true` 判断；配置用户名仅在成员查询不可用时兜底，未知负责人有标记 | `dida::member_self_wins_over_configured_display_name`、`member_self_is_used_without_username_and_unknown_owner_is_flagged`、项目成员查询 |
 | DI-08 | 解析重复 `content` 字段时保留首个非空备注，避免 CLI 输出导致任务内容为空 | `dida::duplicate_empty_content_keeps_first_nonempty_note` |
 | DI-09 | CLI 失败但错误写在 stdout 时，同步界面仍显示原始错误而不是“未提供错误信息” | `dida::cli_failure_classification_detects_login_errors` |
 | DI-10 | 今天/明天/自定义使用带本地时区的 ISO 边界，按滴答截止时间过滤；UTC 截止时间换算成本地日期后导入 | `dida::local_day_bound`、`Tracker::dida_due_local_day`、`DidaCandidatesPanel.svelte` |
