@@ -28,11 +28,6 @@ const WIDGET_POSITION_X_KEY: &str = "widget_position_x";
 const WIDGET_POSITION_Y_KEY: &str = "widget_position_y";
 const TASK_COLUMNS: &str = "id, name, est_seconds, status, tag, COALESCE(net_seconds, 0) AS net_seconds, created_at, finished_at, reminder_muted, pending_task_id, dida_project_id, dida_task_id, dida_sync_status, dida_synced_at, dida_sync_error";
 const DEFAULT_PENDING_EST_SECONDS: i64 = 1500;
-pub(crate) type DidaDateQuery = (
-    Option<String>,
-    Option<String>,
-    Option<(NaiveDate, NaiveDate)>,
-);
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1674,30 +1669,6 @@ impl Tracker {
             .unwrap_or_else(|| DEFAULT_DIDA_CLI_PATH.to_string()))
     }
 
-    /// Expands one CLI date in both directions, then filters locally by the
-    /// requested day. The CLI compares UTC instants, so a local-day boundary can
-    /// otherwise omit tasks that belong to the selected local date.
-    pub(crate) fn expand_dida_date_query(
-        due_from: Option<&str>,
-        due_to: Option<&str>,
-    ) -> Result<DidaDateQuery, DidaError> {
-        let parse_date = |value: &str| {
-            NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| DidaError::Parse {
-                message: format!("日期格式必须是 YYYY-MM-DD: {value}"),
-            })
-        };
-        let from = due_from.map(parse_date).transpose()?;
-        let to = due_to.map(parse_date).transpose()?;
-        let expanded_from = from.and_then(|day| day.pred_opt());
-        let expanded_to = to.and_then(|day| day.succ_opt());
-        let requested = from.zip(to);
-        Ok((
-            expanded_from.map(|day| day.to_string()),
-            expanded_to.map(|day| day.to_string()),
-            requested,
-        ))
-    }
-
     /// Converts TickTick date/time text to the user's local calendar day.
     pub(crate) fn dida_due_local_day(value: Option<&str>) -> Option<NaiveDate> {
         let value = value?.trim();
@@ -1750,9 +1721,7 @@ impl Tracker {
                 .map(|value| value.trim().to_string())
                 .filter(|value| !value.is_empty()),
         };
-        let (query_from, query_to, requested_days) =
-            Self::expand_dida_date_query(due_from, due_to)?;
-        let args = crate::dida::filter_command_args(query_from.as_deref(), query_to.as_deref())?;
+        let args = crate::dida::filter_command_args(due_from, due_to)?;
         let raw = self.dida_runner.run(&cli_path, &args)?;
         let raw_candidates = crate::dida::parse_search_output(&raw)?;
         let mut member_self_by_project = std::collections::HashMap::<String, String>::new();
@@ -1786,19 +1755,9 @@ impl Tracker {
                 continue;
             };
             let due_day = Self::dida_due_local_day(raw_candidate.due_date.as_deref());
-            if let Some((start_day, end_day)) = requested_days {
-                let Some(day) = due_day else {
-                    continue;
-                };
-                if day < start_day || day > end_day {
-                    continue;
-                }
-            }
-            let due_date = if requested_days.is_some() {
-                due_day.map(|day| day.to_string())
-            } else {
-                raw_candidate.due_date.clone()
-            };
+            let due_date = due_day
+                .map(|day| day.to_string())
+                .or(raw_candidate.due_date.clone());
             let candidate = DidaCandidateDto {
                 project_id: raw_candidate.project_id,
                 task_id: raw_candidate.task_id,
@@ -3783,19 +3742,7 @@ mod tests {
     }
 
     #[test]
-    fn dida_date_queries_expand_and_filter_local_days() {
-        let (from, to, requested) =
-            Tracker::expand_dida_date_query(Some("2026-11-01"), Some("2026-11-02")).unwrap();
-        assert_eq!(from.as_deref(), Some("2026-10-31"));
-        assert_eq!(to.as_deref(), Some("2026-11-03"));
-        assert_eq!(
-            requested,
-            Some((
-                NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
-                NaiveDate::from_ymd_opt(2026, 11, 2).unwrap()
-            ))
-        );
-
+    fn dida_due_dates_normalize_to_local_days() {
         assert_eq!(
             Tracker::dida_due_local_day(Some("2026-11-29")),
             Some(NaiveDate::from_ymd_opt(2026, 11, 29).unwrap())
@@ -3810,6 +3757,21 @@ mod tests {
             Some(NaiveDate::from_ymd_opt(2026, 11, 29).unwrap())
         );
         assert_eq!(Tracker::dida_due_local_day(Some("not-a-date")), None);
+    }
+
+    #[test]
+    fn dida_due_timestamps_normalize_for_import() {
+        let runner = MockDidaRunner::scripted(vec![Ok(
+            r#"{"tasks":[{"id":"t1","projectId":"p1","title":"本地日期","dueDate":"2026-11-28T18:30:00.000Z"}]}"#.to_string(),
+        )]);
+        let tr = dida_tracker(runner);
+        let candidates = tr.list_dida_candidates(None, None, None).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].due_date.as_deref(), Some("2026-11-29"));
+        let imported = tr
+            .import_dida_candidates(std::slice::from_ref(&candidates[0]))
+            .unwrap();
+        assert_eq!(imported[0].target_date.as_deref(), Some("2026-11-29"));
     }
 
     #[test]

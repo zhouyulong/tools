@@ -1,3 +1,4 @@
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -443,11 +444,11 @@ pub(crate) fn filter_command_args(
     ];
     if let Some(from) = due_from {
         args.push("--start-date".to_string());
-        args.push(validate_date(from)?);
+        args.push(local_day_bound(from, false)?);
     }
     if let Some(to) = due_to {
         args.push("--end-date".to_string());
-        args.push(validate_date(to)?);
+        args.push(local_day_bound(to, true)?);
     }
     Ok(args)
 }
@@ -560,12 +561,34 @@ pub fn check_cli_status(cli_path: &str, runner: &dyn DidaRunner) -> DidaCliStatu
     }
 }
 
-fn validate_date(value: &str) -> Result<String, DidaError> {
-    chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
-        .map(|date| date.format("%Y-%m-%d").to_string())
-        .map_err(|_| DidaError::Parse {
-            message: format!("日期格式必须是 YYYY-MM-DD: {value}"),
-        })
+/// Converts a local YYYY-MM-DD input to the ISO 8601 boundary expected by the
+/// task filter API. Bare dates are ambiguous across time zones, so traceTime
+/// always sends an explicit local offset.
+pub(crate) fn local_day_bound(value: &str, end_of_day: bool) -> Result<String, DidaError> {
+    let day = NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| DidaError::Parse {
+        message: format!("日期格式必须是 YYYY-MM-DD: {value}"),
+    })?;
+    let time = if end_of_day {
+        NaiveDateTime::parse_from_str("2000-01-01T23:59:59", "%Y-%m-%dT%H:%M:%S")
+    } else {
+        NaiveDateTime::parse_from_str("2000-01-01T00:00:00", "%Y-%m-%dT%H:%M:%S")
+    }
+    .map(|value| value.time())
+    .map_err(|error| DidaError::Parse {
+        message: format!("无法构造日期边界: {error}"),
+    })?;
+    let naive = day.and_time(time);
+    let resolved = if end_of_day {
+        Local.from_local_datetime(&naive).latest()
+    } else {
+        Local.from_local_datetime(&naive).earliest()
+    };
+    let Some(datetime): Option<DateTime<Local>> = resolved else {
+        return Err(DidaError::Parse {
+            message: format!("无法解析本地日期边界: {value}"),
+        });
+    };
+    Ok(datetime.format("%Y-%m-%dT%H:%M:%S%:z").to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -775,16 +798,10 @@ mod tests {
             "0".into()
         ]));
         let ranged = filter_command_args(Some("2026-11-01"), Some("2026-11-30")).unwrap();
-        assert!(
-            ranged
-                .windows(2)
-                .any(|pair| pair == ["--start-date".to_string(), "2026-11-01".to_string()])
-        );
-        assert!(
-            ranged
-                .windows(2)
-                .any(|pair| pair == ["--end-date".to_string(), "2026-11-30".to_string()])
-        );
+        let start_index = ranged.iter().position(|arg| arg == "--start-date").unwrap();
+        let end_index = ranged.iter().position(|arg| arg == "--end-date").unwrap();
+        assert!(ranged[start_index + 1].starts_with("2026-11-01T00:00:00"));
+        assert!(ranged[end_index + 1].starts_with("2026-11-30T23:59:59"));
         assert_eq!(
             project_members_args("p1"),
             ["project", "members", "p1", "--json"]
@@ -792,6 +809,21 @@ mod tests {
                 .map(|s| s.to_string())
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn filter_args_use_explicit_local_day_boundaries() {
+        let args = filter_command_args(Some("2026-11-29"), Some("2026-11-29")).unwrap();
+        let start = args.iter().position(|arg| arg == "--start-date").unwrap();
+        let end = args.iter().position(|arg| arg == "--end-date").unwrap();
+        assert!(args[start + 1].starts_with("2026-11-29T00:00:00"));
+        assert!(args[end + 1].starts_with("2026-11-29T23:59:59"));
+        assert!(chrono::DateTime::parse_from_rfc3339(&args[start + 1]).is_ok());
+        assert!(chrono::DateTime::parse_from_rfc3339(&args[end + 1]).is_ok());
+        assert!(matches!(
+            filter_command_args(Some("2026/11/29"), None),
+            Err(DidaError::Parse { .. })
+        ));
     }
 
     #[test]
