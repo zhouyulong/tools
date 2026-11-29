@@ -5,6 +5,7 @@ mod commands;
 mod dida;
 mod position;
 mod reminder;
+mod sound;
 mod store;
 mod tracker;
 
@@ -111,6 +112,7 @@ fn main() {
             commands::check_dida_cli,
             commands::set_reminder_muted,
             commands::send_reminder_notification,
+            commands::play_reminder_sound,
             commands::open_history,
             commands::open_settings,
             commands::set_widget_position,

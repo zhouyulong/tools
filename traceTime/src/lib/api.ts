@@ -80,6 +80,7 @@ export interface Event {
   detail: string | null
 }
 
+
 export interface TaskDetail {
   task: Task
   segments: Segment[]

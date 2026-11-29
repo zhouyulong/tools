@@ -238,6 +238,29 @@ pub fn send_reminder_notification(
 }
 
 #[tauri::command]
+pub fn play_reminder_sound(
+    app: tauri::AppHandle,
+    kind: String,
+    volume_percent: i32,
+    custom_sound_data: Option<String>,
+) -> R<()> {
+    #[cfg(target_os = "macos")]
+    {
+        crate::sound::play_reminder_sound_on_main_thread(
+            &app,
+            &kind,
+            volume_percent,
+            custom_sound_data.as_deref(),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, kind, volume_percent, custom_sound_data);
+        Err("native reminder sound is unavailable".into())
+    }
+}
+
+#[tauri::command]
 pub async fn open_settings(app: tauri::AppHandle) -> R<()> {
     if let Some(window) = app.get_webview_window("settings") {
         window.show().map_err(|e| e.to_string())?;

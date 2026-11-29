@@ -3,6 +3,7 @@ import {
   REMINDER_CUSTOM_SOUND_MAX_BYTES,
   REMINDER_CUSTOM_SOUND_MAX_SECONDS,
 } from './settings.ts'
+import { invoke } from '@tauri-apps/api/core'
 
 export type ReminderLevel = 'none' | Reminder['level']
 export type ReminderSoundKind = Reminder['soundKind']
@@ -178,6 +179,17 @@ export async function playReminderSound(
   volumePercent = 70,
   customSoundData?: string,
 ): Promise<void> {
+  try {
+    await invoke('play_reminder_sound', {
+      kind,
+      volumePercent,
+      customSoundData: customSoundData ?? null,
+    })
+    return
+  } catch {
+    // Fall back to the web audio implementation on unsupported platforms or
+    // when native sound setup is unavailable.
+  }
   try {
     if (kind === 'custom' && customSoundData) {
       await playCustomSound(customSoundData, volumePercent)
